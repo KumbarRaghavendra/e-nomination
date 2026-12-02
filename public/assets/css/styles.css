@@ -1,0 +1,55 @@
+body {
+    font-family: Arial, sans-serif;
+    background: #f5f7fb;
+    color: #1f2a37;
+}
+
+.navbar {
+    background: linear-gradient(135deg, #0f172a, #1d4ed8) !important;
+}
+
+.card {
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06);
+    border-radius: 12px;
+}
+
+.btn-primary { background-color: #1d4ed8; border-color: #1d4ed8; }
+.btn-primary:hover { background-color: #1e40af; border-color: #1e40af; }
+
+.page-header {
+    background: linear-gradient(135deg, #eaf1ff, #eff6ff);
+    border: 1px solid rgba(29, 78, 216, 0.12);
+    border-radius: 12px;
+    padding: 24px;
+    margin-bottom: 20px;
+}
+
+.stat-card {
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 18px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+}
+
+.table td, .table th {
+    vertical-align: middle;
+}
+
+.badge {
+    font-size: 0.8rem;
+    padding: 0.54em 0.8em;
+}
+
+.hero {
+    background: linear-gradient(145deg, #0f172a, #1d4ed8);
+    color: white;
+    border-radius: 18px;
+    padding: 48px 30px;
+}
+
+.section-title {
+    font-weight: 700;
+    margin-bottom: 18px;
+}

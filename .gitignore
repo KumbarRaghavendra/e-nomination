@@ -1,0 +1,21 @@
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+config/local.php
+
+# Dependencies are restored with Composer
+/vendor/
+
+# Candidate uploads and other runtime data
+/storage/nomination_documents/*
+!/storage/nomination_documents/.gitkeep
+/uploads/*
+!/uploads/.gitkeep
+
+# Local editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
