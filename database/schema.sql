@@ -1,6 +1,8 @@
 CREATE DATABASE IF NOT EXISTS `online_nomination_demo` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE `online_nomination_demo`;
 
+-- Current reference rows are maintained separately in sample_data.sql.
+
 CREATE TABLE IF NOT EXISTS users (
   id INT AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(120) NOT NULL,
@@ -30,22 +32,6 @@ CREATE TABLE IF NOT EXISTS parties (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
-CREATE TABLE IF NOT EXISTS party_admins (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  party_id INT NOT NULL,
-  district_id INT NOT NULL,
-  username VARCHAR(80) NOT NULL UNIQUE,
-  password_hash VARCHAR(255) NOT NULL,
-  full_name VARCHAR(120) NOT NULL,
-  email VARCHAR(120) NOT NULL,
-  is_active TINYINT(1) NOT NULL DEFAULT 1,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (party_id) REFERENCES parties(id) ON DELETE CASCADE,
-  FOREIGN KEY (district_id) REFERENCES districts(id) ON DELETE RESTRICT,
-  UNIQUE KEY party_admin_district_uq (party_id, district_id),
-  INDEX idx_party_admins_district (district_id)
-) ENGINE=InnoDB;
-
 CREATE TABLE IF NOT EXISTS admin_users (
   id INT AUTO_INCREMENT PRIMARY KEY,
   username VARCHAR(80) NOT NULL UNIQUE,
@@ -60,6 +46,22 @@ CREATE TABLE IF NOT EXISTS districts (
   id INT AUTO_INCREMENT PRIMARY KEY,
   district_name VARCHAR(120) NOT NULL,
   UNIQUE KEY district_name_uq (district_name)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS party_admins (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  party_id INT NOT NULL,
+  district_id INT NOT NULL,
+  username VARCHAR(80) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  full_name VARCHAR(120) NOT NULL,
+  email VARCHAR(120) NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (party_id) REFERENCES parties(id) ON DELETE CASCADE,
+  FOREIGN KEY (district_id) REFERENCES districts(id) ON DELETE RESTRICT,
+  UNIQUE KEY party_admin_district_uq (party_id, district_id),
+  INDEX idx_party_admins_district (district_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS mandals (
