@@ -32,7 +32,7 @@ require_once __DIR__ . '/../includes/header.php';
         <span class="home-tile-topline"><span class="home-tile-index">02</span><span class="home-tile-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5V20"/><path d="M2 20h20M8 8h2m4 0h2M8 12h2m4 0h2M10 20v-4h4v4"/></svg>
         </span></span>
-        <span class="home-tile-title">Through Party Nomination</span>
+        <span class="home-tile-title">Through Party Raghu</span>
         <span class="home-tile-description">Apply for a recognized party ticket.</span>
         <span class="home-tile-action">Start application <span aria-hidden="true">↗</span></span>
     </a>

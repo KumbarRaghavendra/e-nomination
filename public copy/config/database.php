@@ -1,8 +1,8 @@
 <?php
-$host = '127.0.0.1';
-$dbName = 'online_nomination_demo';
-$dbUser = 'root';
-$dbPass = '';
+$host = 'sql209.infinityfree.com';
+$dbName = 'if0_43600768_online_nomination_demo';
+$dbUser = 'if0_43600768';
+$dbPass = 'Appolycet3';
 
 try {
     $GLOBALS['pdo'] = new PDO('mysql:host=' . $host . ';dbname=' . $dbName . ';charset=utf8mb4', $dbUser, $dbPass, [

@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 config/local.php
+**/database.php
 
 # Dependencies are restored with Composer
 /vendor/
