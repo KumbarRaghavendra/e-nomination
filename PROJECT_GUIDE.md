@@ -74,6 +74,8 @@ There are four session-based roles. Login handlers place a role-specific array i
 
 Candidate registration stores a password hash and a candidate role. Caste category is selected during registration or set once on the candidate dashboard; nomination submissions must use the saved category.
 
+Login usernames/email addresses and passwords are case-sensitive. Candidate email addresses are stored in lowercase at registration, so candidates must use that exact casing when signing in.
+
 The election administrator creates one police-station account per mandal. Station users are not self-registering. A disabled station cannot log in or receive new requests.
 
 ## 5. Nomination and verification workflow
@@ -83,27 +85,29 @@ The election administrator creates one police-station account per mandal. Statio
 1. The candidate selects an open election, district, mandal, position, and eligible position-specific area (such as a ZPTC/MPTC constituency, gram panchayat, or ward). Area-targeted notices are checked against the selected contest area; village-targeted notices apply to Gram Sarpanch/Ward Member areas, not the candidate's native village. The submission rechecks the full scope on the server.
 2. They select independent or party nomination, provide candidate details and their `aadhaar_ref`, and upload the required documents.
 3. Server-side validation checks election availability, geographic and position relationships, duplicate applications, profile caste-category consistency, and active party membership.
-4. Candidate location fields on the nomination and identity-record location fields are used by their respective checks. The submitted district and mandal determine the police station that receives the No Objection Certificate review request.
+4. Candidate location fields on the nomination and identity-record location fields are used by their respective checks. The submitted district and mandal determine the police station for a No Objection Certificate review if the automated checks pass.
 5. Uploaded files are validated by MIME type/size and stored under `storage/nomination_documents/` with generated filenames. Their metadata is stored in `nomination_documents`.
-6. In one database transaction, the nomination, a pending NOC review assigned to the station for the selected district and mandal, required document metadata, automatic verification results, and initial status history are saved.
+6. In one database transaction, the nomination, required document metadata, automatic verification results, and status history are saved. A pending NOC review is created only after the identity and panchayat-dues checks pass.
 
 ### Automatic checks
 
 `runVerification()` in [includes/functions.php](./includes/functions.php) checks:
 
-- Candidate name and village against `dummy_aadhaar_records`.
+- Candidate name, date of birth, gender, email, address, and native village against `dummy_aadhaar_records` (text values are compared case-insensitively). The Aadhaar reference lookup is also case-insensitive.
 - Panchayat dues against `panchayat_dues`.
-- Police review is not an automated record lookup; the police result is set to `PENDING MANUAL REVIEW` until an assigned officer decides.
+- Police review is not an automated record lookup; eligible requests are set to `PENDING MANUAL REVIEW`, while requests that fail or cannot complete the earlier checks are marked `NOT FORWARDED`.
 
-An identity mismatch or pending dues still rejects the nomination under the current application policy. Missing identity/dues records, or another incomplete automated check, place it under `UNDER_REVIEW`. If those automatic checks pass, the nomination waits in `POLICE_REVIEW`.
+An identity mismatch or pending dues still rejects the nomination under the current application policy. Missing or incomplete identity/dues records, or another incomplete automated check, place it under `UNDER_REVIEW`. If those automatic checks pass, the nomination waits in `POLICE_REVIEW`.
 
 Independent nominations may receive an available symbol automatically before the police decision. If no symbol can be allocated, the nomination will need further review after police approval.
+
+The handoff is sequential: a nomination rejected by the automated checks is not sent to police, and an incomplete or failed check is not treated as a pass. Only a police-approved party nomination is sent to the party administrator. A rejection at police or party review is terminal for that workflow and is not forwarded to another stage.
 
 ### Police station review
 
 1. The submitted district and mandal are matched to an active `police_stations` account. Each mandal has at most one station.
 2. No matching active station stops submission with an explicit configuration error; the system does not guess or route by an identity-record area value.
-3. The created `police_reviews` row is assigned to that station. The officer's dashboard shows the request in that station's in-app queue.
+3. If identity and panchayat-dues checks passed, the `police_reviews` row is assigned to that station. The officer's dashboard shows the request in that station's in-app queue; rejected or incomplete automated checks do not create an actionable police request.
 4. An officer can inspect candidate information and supporting documents, then approve or reject with notes. Rejection requires a reason.
 5. Police decisions are recorded transactionally and written to nomination status history. On approval, nominations with passing automatic checks advance:
    - Party nomination -> `WAITING_FOR_PARTY_SELECTION`.
@@ -116,7 +120,7 @@ The request is an **in-app queue item only**; the system does not create an offi
 
 ### Party selection and publication
 
-The party administrator sees applications belonging to their party. Selection is available only in `WAITING_FOR_PARTY_SELECTION`. A party may choose one candidate for an election position/constituency; the chosen nomination is published and competing waiting candidates are marked `NOT_SELECTED`. A party rejection records a reason and sets `NOT_SELECTED`.
+The party administrator sees only party nominations that passed police review and reached `WAITING_FOR_PARTY_SELECTION`, plus party-stage decisions for reference. Selection is available only in `WAITING_FOR_PARTY_SELECTION`. A party may choose one candidate for an election position/constituency; the chosen nomination is published and competing waiting candidates are marked `NOT_SELECTED`. A party rejection records a reason and sets `NOT_SELECTED`; it is not forwarded to another stage.
 
 ### Election final list
 

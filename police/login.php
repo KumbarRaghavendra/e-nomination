@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
              FROM police_stations ps
              JOIN districts d ON d.id = ps.district_id
              JOIN mandals m ON m.id = ps.mandal_id
-             WHERE ps.username = :username AND ps.is_active = 1
+             WHERE BINARY ps.username = BINARY :username AND ps.is_active = 1
              LIMIT 1'
         );
         $stmt->execute(['username' => $username]);

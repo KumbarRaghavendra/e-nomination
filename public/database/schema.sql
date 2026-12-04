@@ -102,6 +102,8 @@ CREATE TABLE elections (
   id INT AUTO_INCREMENT PRIMARY KEY,
   election_name VARCHAR(120) NOT NULL,
   election_year INT NOT NULL,
+  nomination_deadline DATETIME DEFAULT NULL,
+  withdrawal_deadline DATETIME DEFAULT NULL,
   status VARCHAR(30) DEFAULT 'ACTIVE',
   UNIQUE KEY election_uq (election_name, election_year)
 ) ENGINE=InnoDB;
@@ -111,6 +113,20 @@ CREATE TABLE positions (
   name VARCHAR(120) NOT NULL,
   code VARCHAR(30) NOT NULL,
   UNIQUE KEY pos_uq (code)
+) ENGINE=InnoDB;
+
+CREATE TABLE election_area_deadlines (
+  election_id INT NOT NULL,
+  position_id INT NOT NULL,
+  area_id INT NOT NULL,
+  nomination_deadline DATETIME DEFAULT NULL,
+  withdrawal_deadline DATETIME DEFAULT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (election_id, position_id, area_id),
+  FOREIGN KEY (election_id) REFERENCES elections(id) ON DELETE CASCADE,
+  FOREIGN KEY (position_id) REFERENCES positions(id) ON DELETE RESTRICT,
+  INDEX idx_election_area_nomination_deadline (election_id, nomination_deadline),
+  INDEX idx_election_area_withdrawal_deadline (election_id, withdrawal_deadline)
 ) ENGINE=InnoDB;
 
 CREATE TABLE independent_symbols (
@@ -135,6 +151,9 @@ CREATE TABLE dummy_aadhaar_records (
   id INT AUTO_INCREMENT PRIMARY KEY,
   aadhaar_ref VARCHAR(50) NOT NULL UNIQUE,
   candidate_name VARCHAR(120) NOT NULL,
+  dob DATE DEFAULT NULL,
+  gender VARCHAR(30) DEFAULT NULL,
+  email VARCHAR(120) DEFAULT NULL,
   address VARCHAR(255) NOT NULL,
   village VARCHAR(120) NOT NULL,
   mandal VARCHAR(120) NOT NULL,
@@ -227,4 +246,23 @@ CREATE TABLE assigned_symbols (
   assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (nomination_id) REFERENCES nominations(id) ON DELETE CASCADE,
   FOREIGN KEY (symbol_id) REFERENCES independent_symbols(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE nomination_email_otps (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  aadhaar_ref VARCHAR(50) NOT NULL,
+  email VARCHAR(120) NOT NULL,
+  otp_hash CHAR(64) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  resend_after DATETIME NOT NULL,
+  daily_send_date DATE NOT NULL,
+  daily_send_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  attempt_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  verified_at DATETIME DEFAULT NULL,
+  used_at DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY nomination_email_otp_user_aadhaar_uq (user_id, aadhaar_ref),
+  INDEX nomination_email_otp_expiry_idx (expires_at)
 ) ENGINE=InnoDB;

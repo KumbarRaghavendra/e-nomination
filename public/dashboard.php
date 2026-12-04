@@ -102,7 +102,7 @@ require_once __DIR__ . '/../includes/header.php';
             <div class="text-muted small">Current actions</div>
             <div class="display-6 fw-bold mt-2">
                 <?php
-                $active = db()->prepare('SELECT COUNT(*) FROM nominations WHERE user_id = :user_id AND status NOT IN (\'DRAFT\', \'APPROVED\', \'REJECTED\', \'NOT_SELECTED\', \'PUBLISHED\')');
+                $active = db()->prepare('SELECT COUNT(*) FROM nominations WHERE user_id = :user_id AND status NOT IN (\'DRAFT\', \'APPROVED\', \'REJECTED\', \'NOT_SELECTED\', \'PUBLISHED\', \'WITHDRAWN\')');
                 $active->execute(['user_id' => $userId]);
                 echo (int) $active->fetchColumn();
                 ?>
@@ -157,7 +157,8 @@ require_once __DIR__ . '/../includes/header.php';
                     <div class="small text-muted">
                         Target areas: <?= htmlspecialchars($notification['notification_areas'] ?: 'All areas') ?><br>
                         Position reservations: <?= htmlspecialchars($notification['reservation_summary'] ?: 'None') ?><br>
-                        Nomination deadline: <?= htmlspecialchars($notification['nomination_deadline'] ?? 'Not specified') ?>
+                        Default nomination deadline: <?= htmlspecialchars($notification['nomination_deadline'] ?? 'Not specified') ?><br>
+                        Area-specific deadlines may apply.
                     </div>
                 </div>
             </div>

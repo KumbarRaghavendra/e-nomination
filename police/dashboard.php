@@ -19,6 +19,20 @@ $reviewsQuery = db()->prepare(
      JOIN districts d ON d.id = n.district_id
      JOIN mandals m ON m.id = n.mandal_id
      WHERE pr.police_station_id = :station_id
+       AND n.status <> \'WITHDRAWN\'
+       AND (n.status <> \'REJECTED\' OR pr.status = \'REJECTED\')
+       AND EXISTS (
+           SELECT 1
+           FROM verification_results check_result
+           WHERE check_result.nomination_id = n.id
+             AND check_result.id = (
+                 SELECT MAX(latest_check.id)
+                 FROM verification_results latest_check
+                 WHERE latest_check.nomination_id = n.id
+             )
+             AND check_result.native_status = \'MATCHED\'
+             AND check_result.panchayat_status = \'NO PENDING DUES\'
+       )
      ORDER BY CASE WHEN pr.status = \'PENDING\' THEN 0 ELSE 1 END, pr.requested_at DESC'
 );
 $reviewsQuery->execute(['station_id' => $officer['station_id']]);

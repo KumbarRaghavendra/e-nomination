@@ -206,7 +206,7 @@ require_once __DIR__ . '/../includes/header.php';
         <hr>
         <h3 class="h6">Verification results</h3>
         <ul class="list-group">
-            <li class="list-group-item"><strong>Native place:</strong> <?= htmlspecialchars(getVerificationStatusLabel($verification['native_status'])) ?></li>
+            <li class="list-group-item"><strong>Identity details:</strong> <?= htmlspecialchars(getVerificationStatusLabel($verification['native_status'])) ?></li>
             <li class="list-group-item"><strong>Panchayat dues:</strong> <?= htmlspecialchars(getVerificationStatusLabel($verification['panchayat_status'])) ?></li>
             <li class="list-group-item"><strong>Police review:</strong> <?= htmlspecialchars(getVerificationStatusLabel($verification['police_status'])) ?></li>
         </ul>

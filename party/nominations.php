@@ -71,7 +71,7 @@ if ($selectedDistrict && $selectedMandal && $selectedPosition) {
            AND n.district_id = :district_id
            AND n.mandal_id = :mandal_id
            AND n.position_id = :position_id
-           AND n.status <> \'DRAFT\'
+           AND n.status IN (\'WAITING_FOR_PARTY_SELECTION\', \'PARTY_SELECTED\', \'WAITING_FOR_B_FORM\', \'PUBLISHED\', \'NOT_SELECTED\')
          ORDER BY n.created_at DESC'
     );
     $requestStmt->execute([

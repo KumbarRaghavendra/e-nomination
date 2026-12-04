@@ -14,7 +14,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($username === '' || $password === '') {
             throw new RuntimeException('Both username and password are required.');
         }
-        $stmt = db()->prepare('SELECT * FROM admin_users WHERE username = :username AND is_active = 1 LIMIT 1');
+        $stmt = db()->prepare('SELECT * FROM admin_users WHERE BINARY username = BINARY :username AND is_active = 1 LIMIT 1');
         $stmt->execute(['username' => $username]);
         $admin = $stmt->fetch();
         if (!$admin || !password_verify($password, $admin['password_hash'])) {

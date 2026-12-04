@@ -42,8 +42,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$review) {
                 throw new RuntimeException('This request is not assigned to your police station.');
             }
+            if ($review['nomination_status'] === 'WITHDRAWN') {
+                throw new RuntimeException('This nomination has been withdrawn and can no longer be reviewed.');
+            }
+            if (!in_array($review['nomination_status'], ['POLICE_REVIEW', 'UNDER_REVIEW'], true)) {
+                throw new RuntimeException('This nomination has not passed the previous validation stage or is no longer available for police review.');
+            }
             if ($review['review_status'] !== 'PENDING') {
                 throw new RuntimeException('This police request already has a decision.');
+            }
+
+            $checksQuery = $pdo->prepare(
+                'SELECT native_status, panchayat_status
+                 FROM verification_results
+                 WHERE nomination_id = :nomination_id
+                 ORDER BY id DESC
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $checksQuery->execute(['nomination_id' => $review['nomination_id']]);
+            $checks = $checksQuery->fetch();
+            if (!$checks
+                || $checks['native_status'] !== 'MATCHED'
+                || $checks['panchayat_status'] !== 'NO PENDING DUES'
+            ) {
+                throw new RuntimeException('This nomination has not passed identity and panchayat dues validation.');
             }
 
             $decision = $action === 'approve' ? 'APPROVED' : 'REJECTED';
@@ -72,20 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $reason = 'Rejected by ' . $officer['station_name'] . '.';
                 }
             } else {
-                $checksQuery = $pdo->prepare(
-                    'SELECT native_status, panchayat_status
-                     FROM verification_results
-                     WHERE nomination_id = :nomination_id
-                     ORDER BY id DESC
-                     LIMIT 1'
-                );
-                $checksQuery->execute(['nomination_id' => $review['nomination_id']]);
-                $checks = $checksQuery->fetch();
-                $automatedChecksPassed = $checks
-                    && $checks['native_status'] === 'MATCHED'
-                    && $checks['panchayat_status'] === 'NO PENDING DUES';
-
-                if ($automatedChecksPassed && in_array($nominationStatus, ['POLICE_REVIEW', 'UNDER_REVIEW'], true)) {
+                if (in_array($nominationStatus, ['POLICE_REVIEW', 'UNDER_REVIEW'], true)) {
                     if ($review['nomination_type'] === 'party') {
                         $nextStatus = 'WAITING_FOR_PARTY_SELECTION';
                         $reason = 'Police station approved. Awaiting party ticket selection.';
