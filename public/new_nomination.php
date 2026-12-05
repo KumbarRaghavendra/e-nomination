@@ -158,6 +158,14 @@ function saveCandidateNominationDraft(array $post, array $files, int $userId, ?i
                 $insertDocument->execute($documentValues);
             }
         }
+        $invalidateVerifiedOtp = $pdo->prepare(
+            'UPDATE nomination_email_otps
+             SET used_at = NOW(), resend_after = NOW()
+             WHERE user_id = :user_id
+               AND verified_at IS NOT NULL
+               AND used_at IS NULL'
+        );
+        $invalidateVerifiedOtp->execute(['user_id' => $userId]);
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -190,10 +198,13 @@ $formValues = $draft ?: [];
 $savedDocuments = [];
 if ($draft) {
     $formValues['area_id'] = $draft['constituency_id'] ?: ($draft['gram_panchayat_id'] ?: $draft['ward_id']);
-    $savedDocumentsQuery = db()->prepare('SELECT document_type, original_name FROM nomination_documents WHERE nomination_id = :nomination_id');
+    $savedDocumentsQuery = db()->prepare('SELECT id, document_type, original_name FROM nomination_documents WHERE nomination_id = :nomination_id');
     $savedDocumentsQuery->execute(['nomination_id' => $draftId]);
     foreach ($savedDocumentsQuery->fetchAll() as $savedDocument) {
-        $savedDocuments[$savedDocument['document_type']] = $savedDocument['original_name'];
+        $savedDocuments[$savedDocument['document_type']] = [
+            'id' => (int) $savedDocument['id'],
+            'original_name' => $savedDocument['original_name'],
+        ];
     }
 }
 
@@ -471,6 +482,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $lockedProfile->execute(['user_id' => currentUser()['id']]);
             if ($lockedProfile->fetchColumn() !== $casteCategory) {
                 throw new RuntimeException('The caste category must match the one saved on your candidate profile.');
+            }
+
+            $lockedCasteCertificate = $pdo->prepare(
+                'SELECT caste_category
+                 FROM caste_certificates
+                 WHERE LOWER(TRIM(aadhaar_number)) = LOWER(TRIM(:aadhaar_number))
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $lockedCasteCertificate->execute(['aadhaar_number' => $canonicalAadhaarRef]);
+            $verifiedCasteCategory = $lockedCasteCertificate->fetchColumn();
+            if ($verifiedCasteCategory === false || $verifiedCasteCategory === null) {
+                throw new RuntimeException('No caste certificate record was found for this Aadhaar/reference number. Please contact the election administrator.');
+            }
+            if ((string) $verifiedCasteCategory !== $casteCategory) {
+                throw new RuntimeException('The caste category does not match the caste certificate recorded for this Aadhaar/reference number.');
             }
 
             $lockedStation = $pdo->prepare(
@@ -850,7 +877,7 @@ require_once __DIR__ . '/../includes/header.php';
                 <option value="<?= htmlspecialchars($category, ENT_QUOTES, 'UTF-8') ?>" <?= ($formValues['caste_category'] ?? $profileCasteCategory) === $category ? 'selected' : '' ?>><?= htmlspecialchars($category) ?></option>
             <?php endforeach; ?>
         </select>
-        <div class="form-text">Must match the category saved on your candidate profile.</div>
+        <div class="form-text">Must match your candidate profile and the caste category recorded for your Aadhaar/reference number.</div>
     </div>
     <div class="col-md-3">
         <label class="form-label">Date of birth</label>
@@ -879,7 +906,7 @@ require_once __DIR__ . '/../includes/header.php';
     </div>
     <div class="col-12">
         <div class="border rounded p-3">
-            <p class="mb-2">Verify the email registered to this Aadhaar/reference number before submitting your nomination.</p>
+            <p class="mb-2">Verify the email registered to this Aadhaar/reference number before submitting your nomination. Saving a draft invalidates any previous verification, so verify again when you return to submit.</p>
             <button type="button" id="send_nomination_otp" class="btn btn-outline-primary" <?= $nominationOtpVerified ? 'hidden' : '' ?>>Send email OTP</button>
             <div id="nomination_otp_entry" class="mt-3" hidden>
                 <label for="nomination_otp" class="form-label">6-digit email OTP</label>
@@ -901,26 +928,45 @@ require_once __DIR__ . '/../includes/header.php';
     </div>
     <div class="col-12">
         <h3 class="h5 mb-1">Required supporting documents</h3>
-        <p class="form-text mb-0">Documents are required to submit. You can save the draft without uploading them. PDF, JPG or PNG; maximum 5 MB per file.</p>
+        <p class="form-text mb-0">Documents are required to submit. You can save the draft without uploading them. When reopening a draft, the file selectors stay blank for security; saved documents remain attached. Upload a new file only to replace one. PDF, JPG or PNG; maximum 5 MB per file.</p>
     </div>
     <div class="col-md-4">
         <label class="form-label" for="id_proof">Government ID proof</label>
         <input type="file" id="id_proof" name="id_proof" class="form-control" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
-        <div class="form-text"><?= isset($savedDocuments['id_proof']) ? 'Saved: ' . htmlspecialchars($savedDocuments['id_proof']) . '. Choose another file to replace it.' : 'PDF, JPG or PNG · up to 5 MB' ?></div>
+        <div class="form-text">
+            <?php if (isset($savedDocuments['id_proof'])): ?>
+                Saved: <a href="<?= htmlspecialchars(appUrl('/public/document.php?id=' . $savedDocuments['id_proof']['id'] . '&inline=1'), ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener"><?= htmlspecialchars($savedDocuments['id_proof']['original_name'], ENT_QUOTES, 'UTF-8') ?></a>. Leave empty to keep it, or choose another file to replace it.
+            <?php else: ?>
+                PDF, JPG or PNG · up to 5 MB
+            <?php endif; ?>
+        </div>
     </div>
     <div class="col-md-4">
         <label class="form-label" for="residence_proof">Residence proof</label>
         <input type="file" id="residence_proof" name="residence_proof" class="form-control" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
-        <div class="form-text"><?= isset($savedDocuments['residence_proof']) ? 'Saved: ' . htmlspecialchars($savedDocuments['residence_proof']) . '. Choose another file to replace it.' : 'PDF, JPG or PNG · up to 5 MB' ?></div>
+        <div class="form-text">
+            <?php if (isset($savedDocuments['residence_proof'])): ?>
+                Saved: <a href="<?= htmlspecialchars(appUrl('/public/document.php?id=' . $savedDocuments['residence_proof']['id'] . '&inline=1'), ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener"><?= htmlspecialchars($savedDocuments['residence_proof']['original_name'], ENT_QUOTES, 'UTF-8') ?></a>. Leave empty to keep it, or choose another file to replace it.
+            <?php else: ?>
+                PDF, JPG or PNG · up to 5 MB
+            <?php endif; ?>
+        </div>
     </div>
     <div class="col-md-4">
         <label class="form-label" for="candidate_photo">Candidate photo</label>
         <input type="file" id="candidate_photo" name="candidate_photo" class="form-control" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
-        <div class="form-text"><?= isset($savedDocuments['candidate_photo']) ? 'Saved: ' . htmlspecialchars($savedDocuments['candidate_photo']) . '. Choose another file to replace it.' : 'JPG or PNG · up to 5 MB' ?></div>
+        <div class="form-text">
+            <?php if (isset($savedDocuments['candidate_photo'])): ?>
+                Saved: <a href="<?= htmlspecialchars(appUrl('/public/document.php?id=' . $savedDocuments['candidate_photo']['id'] . '&inline=1'), ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener"><?= htmlspecialchars($savedDocuments['candidate_photo']['original_name'], ENT_QUOTES, 'UTF-8') ?></a>. Leave empty to keep it, or choose another file to replace it.
+            <?php else: ?>
+                JPG or PNG · up to 5 MB
+            <?php endif; ?>
+        </div>
     </div>
     <div class="col-12">
         <button type="submit" name="action" value="save_draft" class="btn btn-outline-secondary btn-lg" formnovalidate>Save Draft</button>
         <button id="nomination_submit" type="submit" class="btn btn-primary btn-lg" <?= !$elections || !$hasProfileCasteCategory || !$nominationOtpVerified ? 'disabled' : '' ?>>Submit Nomination</button>
+        <div id="nomination_submit_status" class="form-text" role="status" aria-live="polite"></div>
     </div>
 </form>
 <script>
@@ -943,7 +989,8 @@ const nominationOtpMessage = document.getElementById('nomination_otp_message');
 const sendNominationOtpButton = document.getElementById('send_nomination_otp');
 const verifyNominationOtpButton = document.getElementById('verify_nomination_otp');
 const forcedNominationType = <?= json_encode($forcedNominationType, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-const nominationInitiallyDisabled = <?= json_encode(!$elections || !$hasProfileCasteCategory) ?>;
+const hasOpenElections = <?= json_encode((bool) $elections) ?>;
+const hasProfileCasteCategory = <?= json_encode($hasProfileCasteCategory) ?>;
 let nominationOtpVerified = <?= json_encode($nominationOtpVerified) ?>;
 let nominationOtpSent = false;
 let electionAreaState = '';
@@ -951,10 +998,22 @@ let electionAreaCheckId = 0;
 const nominationOtpEndpoint = (document.body.dataset.appBase || '') + '/api/nomination_email_otp.php';
 
 function updateNominationSubmitState() {
-    nominationSubmit.disabled = nominationInitiallyDisabled
-        || !nominationOtpVerified
-        || electionAreaState === 'checking'
-        || electionAreaState === 'unavailable';
+    let disabledReason = '';
+    if (!hasOpenElections) {
+        disabledReason = 'There are no elections currently accepting nominations.';
+    } else if (!hasProfileCasteCategory) {
+        disabledReason = 'Set your caste category on your candidate dashboard before submitting.';
+    } else if (!nominationOtpVerified) {
+        disabledReason = 'Verify the email OTP before submitting.';
+    } else if (electionAreaState === 'checking') {
+        disabledReason = 'Wait while election availability is checked.';
+    } else if (electionAreaState === 'unavailable') {
+        disabledReason = 'The selected election is not available for this area.';
+    }
+
+    nominationSubmit.disabled = disabledReason !== '';
+    document.getElementById('nomination_submit_status').textContent = disabledReason
+        || 'Submit is enabled. Complete any remaining required fields before submitting.';
 }
 
 function showNominationOtpMessage(message, isError) {
@@ -1154,5 +1213,10 @@ if (nominationForm) {
     });
 }
 updateNominationTypeForPosition();
+if (electionSelect.value && districtSelect.value && mandalSelect.value) {
+    checkElectionAreaAvailability();
+} else {
+    updateNominationSubmitState();
+}
 </script>
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>

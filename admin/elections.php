@@ -392,7 +392,7 @@ require_once __DIR__ . '/../includes/header.php';
                     </div>
                 <?php endforeach; ?>
             </div>
-            <div class="form-text mt-2">Women reservations require Female candidates; all reservations require an exact caste-category match. Village targets apply only to Gram Sarpanch positions.</div>
+            <div class="form-text mt-2">General reservations are open to every caste category. SC/ST/OBC reservations require a matching caste category. Women reservations require Female candidates. Village targets apply only to Gram Sarpanch positions.</div>
         </div>
         <div class="col-12" id="mptc_reservations_section" hidden>
             <h4 class="h6 mb-2">MPTC reservations by seat number</h4>

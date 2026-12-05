@@ -1,41 +1,9 @@
 <?php
 session_start();
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/../includes/mailer.php';
 
-use PHPMailer\PHPMailer\PHPMailer;
 use PHPMailer\PHPMailer\Exception;
-
-function sendRegistrationOtp(string $recipient, string $name, string $otp): void
-{
-    $mailConfig = require __DIR__ . '/../config/mail.php';
-    if ($mailConfig['host'] === '' || $mailConfig['username'] === '' || $mailConfig['password'] === '' || $mailConfig['from_email'] === '') {
-        throw new RuntimeException('Email delivery is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, and SMTP_FROM_EMAIL.');
-    }
-    $smtpPassword = str_replace(' ', '', $mailConfig['password']);
-    if (strcasecmp($mailConfig['host'], 'smtp.gmail.com') === 0 && strlen($smtpPassword) !== 16) {
-        throw new RuntimeException('Configure a valid 16-character Gmail app password in SMTP_PASSWORD.');
-    }
-
-    $mail = new PHPMailer(true);
-    $mail->isSMTP();
-    $mail->Host = $mailConfig['host'];
-    $mail->Port = $mailConfig['port'];
-    $mail->SMTPAuth = true;
-    $mail->Username = $mailConfig['username'];
-    $mail->Password = $smtpPassword;
-    $mail->SMTPSecure = $mailConfig['encryption'] === 'ssl'
-        ? PHPMailer::ENCRYPTION_SMTPS
-        : PHPMailer::ENCRYPTION_STARTTLS;
-    $mail->CharSet = 'UTF-8';
-    $mail->setFrom($mailConfig['from_email'], $mailConfig['from_name']);
-    $mail->addAddress($recipient, $name);
-    $mail->Subject = 'Verify your email - Candidate Registration';
-    $mail->isHTML(true);
-    $mail->Body = '<p>Hello ' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . ',</p><p>Your account verification OTP is:</p><h2>' . htmlspecialchars($otp, ENT_QUOTES, 'UTF-8') . '</h2><p>This OTP expires in 5 minutes.</p>';
-    $mail->AltBody = "Hello {$name},\n\nYour account verification OTP is {$otp}\n\nThis OTP expires in 5 minutes.";
-    $mail->send();
-}
 
 $flow = $_GET['flow'] ?? '';
 if (!in_array($flow, ['normal', 'party'], true)) {
@@ -157,7 +125,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
 
             try {
-                sendRegistrationOtp($email, (string) $pending['name'], $otp);
+                sendOtpEmail($email, (string) $pending['name'], 'Verify your email - Candidate Registration', 'account verification', $otp);
                 $pdo->commit();
                 db()->prepare('SELECT RELEASE_LOCK(:lock_name)')->execute(['lock_name' => $lockName]);
             } catch (Throwable $mailError) {

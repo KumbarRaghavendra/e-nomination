@@ -24,7 +24,7 @@ The application is a demo/prototype, not a fully integrated government identity 
 - **Default database name:** `online_nomination_demo`
 - The database config reads `DB_HOST`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables. Defaults are `127.0.0.1`, `online_nomination_demo`, `root`, and an empty password.
 - PHP dependencies are declared in `composer.json`; run `composer install` after cloning. The shared layout loads Bootstrap 5.3.3 from jsDelivr and the local CSS/JS assets.
-- Database and SMTP credentials are loaded from the root `.env` file through `vlucas/phpdotenv`. Configure `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and the `SMTP_*` variables before enabling password-reset email. `.env` is ignored by Git; `.env.example` is the safe template.
+- Database and SMTP credentials are loaded from the root `.env` file through `vlucas/phpdotenv`. Configure `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and the `SMTP_*` variables before enabling email OTP delivery for registration, password resets, and nominations. OTP email delivery is centralized in `includes/mailer.php`. `.env` is ignored by Git; `.env.example` is the safe template.
 
 For a fresh local database:
 
@@ -83,7 +83,7 @@ The election administrator creates one police-station account per mandal. Statio
 ### Candidate submits
 
 1. The candidate selects an open election, district, mandal, position, and eligible position-specific area (such as a ZPTC/MPTC constituency, gram panchayat, or ward). Area-targeted notices are checked against the selected contest area; village-targeted notices apply to Gram Sarpanch/Ward Member areas, not the candidate's native village. The submission rechecks the full scope on the server.
-2. They select independent or party nomination, provide candidate details and their `aadhaar_ref`, and upload the required documents.
+2. They select independent or party nomination, provide candidate details and their `aadhaar_ref`, and verify the email OTP sent to the address registered for that Aadhaar reference. Saving a draft invalidates any completed nomination OTP; candidates must request and verify a new OTP when they return to submit.
 3. Server-side validation checks election availability, geographic and position relationships, duplicate applications, profile caste-category consistency, and active party membership.
 4. Candidate location fields on the nomination and identity-record location fields are used by their respective checks. The submitted district and mandal determine the police station for a No Objection Certificate review if the automated checks pass.
 5. Uploaded files are validated by MIME type/size and stored under `storage/nomination_documents/` with generated filenames. Their metadata is stored in `nomination_documents`.
@@ -128,7 +128,7 @@ The election administrator can release serial numbers scoped by election, distri
 
 ### Election notifications and reservations
 
-Election administrators can release notifications for all areas or a single district/mandal/village path. The same election name and year can be released for different target paths. Reservations are configured per position as General, SC, ST, OBC, or one of those categories for Women. Submission requires an exact caste-category match; Women reservations additionally require the candidate's gender to be `Female`.
+Election administrators can release notifications for all areas or a single district/mandal/village path. The same election name and year can be released for different target paths. General reservations are open to candidates of every caste category; General Women is open to candidates of every caste category who are female. SC, ST, OBC, and their Women reservations require the corresponding caste category, and Women reservations require the candidate's gender to be `Female`.
 
 ## 6. Important database tables
 

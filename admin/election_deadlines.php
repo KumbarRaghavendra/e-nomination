@@ -333,7 +333,7 @@ if ($selectedElection) {
          FROM election_area_deadlines area_deadline
          JOIN positions contest_position ON contest_position.id = area_deadline.position_id
          WHERE area_deadline.election_id = :election_id
-         ORDER BY position.name, area_deadline.area_id'
+         ORDER BY contest_position.name, area_deadline.area_id'
     );
     $areaDeadlineQuery->execute(['election_id' => $electionId]);
     $areaDeadlines = $areaDeadlineQuery->fetchAll();

@@ -9,13 +9,15 @@ $reviewsQuery = db()->prepare(
     'SELECT pr.id AS review_id, pr.status AS review_status, pr.requested_at,
             n.id AS nomination_id, n.candidate_name, n.nomination_type, n.status AS nomination_status,
             n.native_village,
-            e.election_name, pos.name AS position_name,
+            e.election_name, pos.name AS position_name, COALESCE(zc.name, mc.name) AS constituency_name,
             d.district_name, m.mandal_name
      FROM police_reviews pr
      JOIN nominations n ON n.id = pr.nomination_id
      JOIN police_stations ps ON ps.id = pr.police_station_id
      JOIN elections e ON e.id = n.election_id
      JOIN positions pos ON pos.id = n.position_id
+     LEFT JOIN zptc_constituencies zc ON zc.id = n.constituency_id AND pos.code = \'ZPTC\'
+     LEFT JOIN mptc_constituencies mc ON mc.id = n.constituency_id AND pos.code = \'MPTC\'
      JOIN districts d ON d.id = n.district_id
      JOIN mandals m ON m.id = n.mandal_id
      WHERE pr.police_station_id = :station_id
@@ -72,7 +74,7 @@ require_once __DIR__ . '/../includes/header.php';
                     <tr>
                         <td><strong>PR-<?= (int) $review['review_id'] ?></strong><span class="d-block small text-muted">NM-<?= (int) $review['nomination_id'] ?></span></td>
                         <td><strong><?= htmlspecialchars($review['candidate_name']) ?></strong><span class="d-block small text-muted"><?= htmlspecialchars(ucfirst($review['nomination_type'])) ?></span></td>
-                        <td><?= htmlspecialchars($review['election_name']) ?><span class="d-block small text-muted"><?= htmlspecialchars($review['position_name']) ?></span></td>
+                        <td><?= htmlspecialchars($review['election_name']) ?><span class="d-block small text-muted"><?= htmlspecialchars($review['position_name'] . (!empty($review['constituency_name']) ? ' - ' . $review['constituency_name'] : '')) ?></span></td>
                         <td><?= htmlspecialchars($review['district_name'] . ' / ' . $review['mandal_name']) ?><span class="d-block small text-muted"><?= htmlspecialchars($review['native_village']) ?></span></td>
                         <td><?= statusBadge($review['review_status']) ?><span class="d-block small text-muted"><?= htmlspecialchars(date('d M Y, H:i', strtotime($review['requested_at']))) ?></span></td>
                         <td><a class="btn btn-sm <?= $review['review_status'] === 'PENDING' ? 'btn-police' : 'btn-outline-secondary' ?>" href="<?= htmlspecialchars(appUrl('/police/review.php?id=' . (int) $review['review_id'])) ?>"><?= $review['review_status'] === 'PENDING' ? 'Review request' : 'View decision' ?></a></td>

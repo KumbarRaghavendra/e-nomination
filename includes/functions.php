@@ -329,12 +329,13 @@ function isCandidateEligibleForElectionReservation(?string $reservation, string 
     $womenOnly = substr($reservation, -6) === '_WOMEN';
     $baseCategory = $womenOnly ? substr($reservation, 0, -6) : $reservation;
     $casteCategories = [
-        'GENERAL' => 'General',
         'SC' => 'SC',
         'ST' => 'ST',
         'OBC' => 'OBC',
     ];
-    if (!isset($casteCategories[$baseCategory]) || $casteCategories[$baseCategory] !== $casteCategory) {
+    if ($baseCategory !== 'GENERAL'
+        && (!isset($casteCategories[$baseCategory]) || $casteCategories[$baseCategory] !== $casteCategory)
+    ) {
         return false;
     }
     return !$womenOnly || strcasecmp(trim($gender), 'Female') === 0;

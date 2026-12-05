@@ -1,9 +1,7 @@
 <?php
 session_start();
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../vendor/autoload.php';
-
-use PHPMailer\PHPMailer\PHPMailer;
+require_once __DIR__ . '/../includes/mailer.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -12,38 +10,6 @@ function nominationOtpResponse(int $status, string $message): void
     http_response_code($status);
     echo json_encode(['message' => $message]);
     exit;
-}
-
-function sendNominationEmailOtp(string $recipient, string $name, string $otp): void
-{
-    $mailConfig = require __DIR__ . '/../config/mail.php';
-    if ($mailConfig['host'] === '' || $mailConfig['username'] === '' || $mailConfig['password'] === '' || $mailConfig['from_email'] === '') {
-        throw new RuntimeException('Email delivery is not configured.');
-    }
-
-    $smtpPassword = str_replace(' ', '', $mailConfig['password']);
-    if (strcasecmp($mailConfig['host'], 'smtp.gmail.com') === 0 && strlen($smtpPassword) !== 16) {
-        throw new RuntimeException('Email delivery is not configured correctly.');
-    }
-
-    $mail = new PHPMailer(true);
-    $mail->isSMTP();
-    $mail->Host = $mailConfig['host'];
-    $mail->Port = $mailConfig['port'];
-    $mail->SMTPAuth = true;
-    $mail->Username = $mailConfig['username'];
-    $mail->Password = $smtpPassword;
-    $mail->SMTPSecure = $mailConfig['encryption'] === 'ssl'
-        ? PHPMailer::ENCRYPTION_SMTPS
-        : PHPMailer::ENCRYPTION_STARTTLS;
-    $mail->CharSet = 'UTF-8';
-    $mail->setFrom($mailConfig['from_email'], $mailConfig['from_name']);
-    $mail->addAddress($recipient, $name);
-    $mail->Subject = 'Verify your nomination email';
-    $mail->isHTML(true);
-    $mail->Body = '<p>Hello ' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . ',</p><p>Your nomination verification OTP is:</p><h2>' . htmlspecialchars($otp, ENT_QUOTES, 'UTF-8') . '</h2><p>This OTP expires in 5 minutes.</p>';
-    $mail->AltBody = "Hello {$name},\n\nYour nomination verification OTP is {$otp}\n\nThis OTP expires in 5 minutes.";
-    $mail->send();
 }
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -96,7 +62,9 @@ try {
         try {
             $pdo->beginTransaction();
             $existingQuery = $pdo->prepare(
-                'SELECT resend_after, daily_send_date, daily_send_count
+                'SELECT resend_after, daily_send_date, daily_send_count,
+                        GREATEST(TIMESTAMPDIFF(SECOND, NOW(), resend_after), 0) AS wait_seconds,
+                        (daily_send_date = CURDATE()) AS sent_today
                  FROM nomination_email_otps
                  WHERE user_id = :user_id AND aadhaar_ref = :aadhaar_ref
                  LIMIT 1 FOR UPDATE'
@@ -106,12 +74,11 @@ try {
                 'aadhaar_ref' => $canonicalAadhaarRef,
             ]);
             $existing = $existingQuery->fetch();
-            $today = date('Y-m-d');
-            $sendCount = $existing && (string) $existing['daily_send_date'] === $today
+            $sendCount = $existing && (int) $existing['sent_today'] === 1
                 ? (int) $existing['daily_send_count']
                 : 0;
-            if ($existing && strtotime((string) $existing['resend_after']) > time()) {
-                $waitSeconds = strtotime((string) $existing['resend_after']) - time();
+            if ($existing && (int) $existing['wait_seconds'] > 0) {
+                $waitSeconds = (int) $existing['wait_seconds'];
                 throw new RuntimeException('Wait ' . $waitSeconds . ' seconds before requesting another OTP.');
             }
             if ($sendCount >= 3) {
@@ -119,38 +86,33 @@ try {
             }
 
             $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-            $now = date('Y-m-d H:i:s');
             $upsert = $pdo->prepare(
                 'INSERT INTO nomination_email_otps
                     (user_id, aadhaar_ref, email, otp_hash, expires_at, resend_after, daily_send_date,
                      daily_send_count, attempt_count, verified_at, used_at, created_at)
                  VALUES
-                    (:user_id, :aadhaar_ref, :email, :otp_hash, :expires_at, :resend_after, :daily_send_date,
-                     1, 0, NULL, NULL, :created_at)
+                    (:user_id, :aadhaar_ref, :email, :otp_hash, DATE_ADD(NOW(), INTERVAL 5 MINUTE),
+                     DATE_ADD(NOW(), INTERVAL 2 MINUTE), CURDATE(), 1, 0, NULL, NULL, NOW())
                  ON DUPLICATE KEY UPDATE
                     email = VALUES(email),
                     otp_hash = VALUES(otp_hash),
-                    expires_at = VALUES(expires_at),
-                    resend_after = VALUES(resend_after),
-                    daily_send_count = IF(daily_send_date = VALUES(daily_send_date), daily_send_count + 1, 1),
-                    daily_send_date = VALUES(daily_send_date),
+                    expires_at = DATE_ADD(NOW(), INTERVAL 5 MINUTE),
+                    resend_after = DATE_ADD(NOW(), INTERVAL 2 MINUTE),
+                    daily_send_count = IF(daily_send_date = CURDATE(), daily_send_count + 1, 1),
+                    daily_send_date = CURDATE(),
                     attempt_count = 0,
                     verified_at = NULL,
                     used_at = NULL,
-                    created_at = VALUES(created_at)'
+                    created_at = NOW()'
             );
             $upsert->execute([
                 'user_id' => $userId,
                 'aadhaar_ref' => $canonicalAadhaarRef,
                 'email' => $registeredEmail,
                 'otp_hash' => hash('sha256', $otp),
-                'expires_at' => date('Y-m-d H:i:s', time() + 300),
-                'resend_after' => date('Y-m-d H:i:s', time() + 120),
-                'daily_send_date' => $today,
-                'created_at' => $now,
             ]);
 
-            sendNominationEmailOtp($registeredEmail, (string) $aadhaarRecord['candidate_name'], $otp);
+            sendOtpEmail($registeredEmail, (string) $aadhaarRecord['candidate_name'], 'Verify your nomination email', 'nomination verification', $otp);
             $pdo->commit();
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -174,7 +136,8 @@ try {
         $pdo->beginTransaction();
         try {
             $tokenQuery = $pdo->prepare(
-                'SELECT id, otp_hash, expires_at, attempt_count, verified_at, used_at
+                'SELECT id, otp_hash, expires_at, attempt_count, verified_at, used_at,
+                        (expires_at > NOW()) AS is_unexpired
                  FROM nomination_email_otps
                  WHERE user_id = :user_id AND aadhaar_ref = :aadhaar_ref AND email = :email
                  LIMIT 1 FOR UPDATE'
@@ -188,7 +151,7 @@ try {
             if (
                 !$token
                 || $token['used_at'] !== null
-                || strtotime((string) $token['expires_at']) <= time()
+                || (int) $token['is_unexpired'] !== 1
                 || (int) $token['attempt_count'] >= 5
             ) {
                 $pdo->rollBack();

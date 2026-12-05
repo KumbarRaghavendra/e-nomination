@@ -21,7 +21,7 @@ require_once __DIR__ . '/../includes/header.php';
 
 <div class="card p-4">
     <h4 class="h5">Review nomination requests</h4>
-    <p class="text-muted">Filter requests by district, mandal, and position type.</p>
+    <p class="text-muted">Browse all requests for your district, or narrow them by mandal and position type.</p>
     <div>
         <a href="<?= htmlspecialchars(appUrl('/party/nominations.php'), ENT_QUOTES, 'UTF-8') ?>" class="btn btn-primary">Browse requests</a>
     </div>

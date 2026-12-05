@@ -163,7 +163,8 @@ $detailQuery = db()->prepare(
     'SELECT pr.*, n.id AS nomination_id, n.status AS nomination_status, n.nomination_type,
             n.candidate_name, n.dob, n.gender, n.mobile, n.email, n.aadhaar_ref, n.address,
             n.native_village, n.verification_summary, n.reason, n.created_at AS nomination_created_at,
-            e.election_name, pos.name AS position_name, d.district_name, m.mandal_name,
+            e.election_name, pos.name AS position_name, COALESCE(zc.name, mc.name) AS constituency_name,
+            d.district_name, m.mandal_name,
             ps.station_name,
             party.party_name, vr.native_status, vr.panchayat_status,
             symbol.symbol_name
@@ -171,6 +172,8 @@ $detailQuery = db()->prepare(
      JOIN nominations n ON n.id = pr.nomination_id
      JOIN elections e ON e.id = n.election_id
      JOIN positions pos ON pos.id = n.position_id
+     LEFT JOIN zptc_constituencies zc ON zc.id = n.constituency_id AND pos.code = \'ZPTC\'
+     LEFT JOIN mptc_constituencies mc ON mc.id = n.constituency_id AND pos.code = \'MPTC\'
      JOIN districts d ON d.id = n.district_id
      JOIN mandals m ON m.id = n.mandal_id
      JOIN police_stations ps ON ps.id = pr.police_station_id
@@ -210,7 +213,7 @@ require_once __DIR__ . '/../includes/header.php';
             </div>
             <div class="police-detail-grid">
                 <div><span>Election</span><strong><?= htmlspecialchars($review['election_name']) ?></strong></div>
-                <div><span>Position</span><strong><?= htmlspecialchars($review['position_name']) ?></strong></div>
+                <div><span>Position</span><strong><?= htmlspecialchars($review['position_name'] . (!empty($review['constituency_name']) ? ' - ' . $review['constituency_name'] : '')) ?></strong></div>
                 <div><span>Date of birth</span><strong><?= htmlspecialchars($review['dob']) ?></strong></div>
                 <div><span>Gender</span><strong><?= htmlspecialchars($review['gender']) ?></strong></div>
                 <div><span>Phone</span><strong><?= htmlspecialchars($review['mobile']) ?></strong></div>
