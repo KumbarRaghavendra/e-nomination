@@ -294,6 +294,38 @@ $elections = db()->query(electionDisplaySelectSql() . ' ORDER BY e.id DESC')->fe
 $postedReservations = isset($_POST['reservations']) && is_array($_POST['reservations']) ? $_POST['reservations'] : [];
 require_once __DIR__ . '/../includes/header.php';
 ?>
+<link rel="stylesheet" href="<?= htmlspecialchars(appUrl('/assets/css/admin-elections.css?v=2'), ENT_QUOTES, 'UTF-8') ?>">
+<div class="bulk-election-panel card p-4 mb-4" id="bulk-election-upload">
+    <div class="bulk-election-heading">
+        <div>
+            <h3 class="h5 mb-1">Bulk election upload</h3>
+            <p class="text-muted mb-0">Upload multiple elections from an Excel file.</p>
+        </div>
+    </div>
+    <form class="bulk-election-upload-form" id="bulkElectionForm">
+        <?= csrfField(); ?>
+        <div class="bulk-election-controls">
+            <a href="<?= htmlspecialchars(appUrl('/admin/elections_bulk.php?action=template'), ENT_QUOTES, 'UTF-8') ?>" class="small">Download Excel template</a>
+            <div class="bulk-election-file-picker">
+                <label class="visually-hidden" for="bulk_election_file">Excel workbook</label>
+                <input id="bulk_election_file" name="bulk_election_file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+                <span class="bulk-election-file-hint">Excel workbook: .xlsx (maximum 5 MB; up to 200 elections)</span>
+            </div>
+        </div>
+        <div class="bulk-election-selected-file" id="bulkElectionFileInfo" hidden aria-live="polite"></div>
+        <div class="bulk-election-actions">
+            <button class="btn btn-primary" type="button" id="bulkElectionValidate" disabled>Validate file</button>
+        </div>
+    </form>
+        <div class="bulk-election-results" id="bulkElectionResults" hidden aria-live="polite">
+        <div class="bulk-election-result-summary" id="bulkElectionSummary"></div>
+        <div class="table-responsive"><table class="table table-sm align-middle mb-3"><thead><tr><th>Excel row</th><th>Election</th><th>Result</th></tr></thead><tbody id="bulkElectionResultRows"></tbody></table></div>
+        <div class="bulk-election-result-actions">
+            <button class="btn btn-outline-danger" type="button" id="bulkElectionReport" hidden>Download failed rows</button>
+            <button class="btn btn-success" type="button" id="bulkElectionRelease" hidden>Release valid elections</button>
+        </div>
+    </div>
+</div>
 <div class="page-header">
     <h2>Election Notifications</h2>
     <p class="mb-0 text-muted">Release a notification for all areas or a specific district, mandal, and village, with reservation by position.</p>
@@ -567,4 +599,5 @@ updateMandals(
     targetVillage.dispatchEvent(new Event('change'));
 });
 </script>
+<script src="<?= htmlspecialchars(appUrl('/assets/js/admin-elections-bulk.js?v=1'), ENT_QUOTES, 'UTF-8') ?>" defer></script>
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>

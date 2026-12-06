@@ -1,0 +1,156 @@
+/* Election admin page layout */
+.bulk-election-panel {
+    background: #fff;
+    border: 1px solid #e1e7ef;
+    border-radius: 14px;
+    margin-top: 4px;
+    padding: clamp(20px, 3vw, 30px) !important;
+}
+
+.bulk-election-heading {
+    border-bottom: 1px solid #edf0f5;
+    margin-bottom: 20px;
+    padding-bottom: 16px;
+}
+
+.bulk-election-heading h3 {
+    color: #24344b;
+    font-weight: 700;
+}
+
+.bulk-election-heading p {
+    font-size: .92rem;
+}
+
+.bulk-election-controls {
+    align-items: flex-start;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.bulk-election-controls > a {
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.bulk-election-controls > a:hover {
+    text-decoration: underline;
+}
+
+.bulk-election-file-picker {
+    display: block;
+    margin: 0;
+    width: min(100%, 480px);
+}
+
+.bulk-election-file-picker input[type="file"] {
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    color: #334155;
+    display: block;
+    font: inherit;
+    max-width: 100%;
+    padding: 8px;
+    width: 100%;
+}
+
+.bulk-election-file-picker input[type="file"]::file-selector-button {
+    background: #f1f5f9;
+    border: 0;
+    border-radius: 5px;
+    color: #334155;
+    cursor: pointer;
+    margin-right: 12px;
+    padding: 7px 11px;
+}
+
+.bulk-election-file-picker input[type="file"]::file-selector-button:hover {
+    background: #e2e8f0;
+}
+
+.bulk-election-file-hint {
+    color: #66758b;
+    display: block;
+    font-size: .82rem;
+    line-height: 1.4;
+    margin-top: 8px;
+}
+
+.bulk-election-selected-file {
+    background: #f4f7fb;
+    border: 1px solid #e1e7f0;
+    border-radius: 8px;
+    color: #31435d;
+    font-size: .88rem;
+    margin-top: 14px;
+    overflow-wrap: anywhere;
+    padding: 10px 12px;
+}
+
+.bulk-election-actions {
+    border-top: 1px solid #edf0f5;
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 20px;
+    padding-top: 16px;
+}
+
+.bulk-election-actions .btn {
+    min-width: 140px;
+}
+
+@media (max-width: 575.98px) {
+    .bulk-election-panel {
+        padding: 18px !important;
+    }
+
+    .bulk-election-heading {
+        margin-bottom: 16px;
+    }
+
+    .bulk-election-file-picker,
+    .bulk-election-actions .btn {
+        width: 100%;
+    }
+
+    .bulk-election-actions .btn {
+        min-height: 44px;
+    }
+}
+
+.bulk-election-results {
+    border-top: 1px solid #edf0f5;
+    margin-top: 20px;
+    padding-top: 18px;
+}
+
+.bulk-election-result-summary {
+    color: #334155;
+    font-weight: 600;
+    margin-bottom: 12px;
+}
+
+.bulk-election-results table {
+    min-width: 520px;
+}
+
+.bulk-election-results td:last-child {
+    max-width: 520px;
+    overflow-wrap: anywhere;
+}
+
+.bulk-election-result-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: flex-end;
+}
+
+@media (max-width: 575.98px) {
+    .bulk-election-result-actions .btn {
+        min-height: 42px;
+        width: 100%;
+    }
+}
