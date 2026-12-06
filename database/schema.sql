@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS elections (
   target_village_name VARCHAR(120) DEFAULT NULL,
   notification_message VARCHAR(1000) NOT NULL DEFAULT '',
   nomination_deadline DATETIME DEFAULT NULL,
+  withdrawal_deadline DATETIME DEFAULT NULL,
   status VARCHAR(30) DEFAULT 'ACTIVE',
   FOREIGN KEY (target_district_id) REFERENCES districts(id) ON DELETE RESTRICT,
   FOREIGN KEY (target_mandal_id) REFERENCES mandals(id) ON DELETE RESTRICT,
@@ -164,6 +165,20 @@ CREATE TABLE IF NOT EXISTS positions (
   name VARCHAR(120) NOT NULL,
   code VARCHAR(30) NOT NULL,
   UNIQUE KEY pos_uq (code)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS election_area_deadlines (
+  election_id INT NOT NULL,
+  position_id INT NOT NULL,
+  area_id INT NOT NULL,
+  nomination_deadline DATETIME DEFAULT NULL,
+  withdrawal_deadline DATETIME DEFAULT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (election_id, position_id, area_id),
+  FOREIGN KEY (election_id) REFERENCES elections(id) ON DELETE CASCADE,
+  FOREIGN KEY (position_id) REFERENCES positions(id) ON DELETE RESTRICT,
+  INDEX idx_election_area_nomination_deadline (election_id, nomination_deadline),
+  INDEX idx_election_area_withdrawal_deadline (election_id, withdrawal_deadline)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS election_reservations (
@@ -208,11 +223,27 @@ CREATE TABLE IF NOT EXISTS dummy_aadhaar_records (
   id INT AUTO_INCREMENT PRIMARY KEY,
   aadhaar_ref VARCHAR(50) NOT NULL UNIQUE,
   candidate_name VARCHAR(120) NOT NULL,
+  dob DATE DEFAULT NULL,
+  gender VARCHAR(30) DEFAULT NULL,
+  email VARCHAR(120) DEFAULT NULL,
   address VARCHAR(255) NOT NULL,
   village VARCHAR(120) NOT NULL,
   mandal VARCHAR(120) NOT NULL,
   district VARCHAR(120) NOT NULL,
   area VARCHAR(150) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS caste_certificates (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  aadhaar_number CHAR(12) NOT NULL,
+  caste_certificate_number VARCHAR(80) NOT NULL,
+  individual_name VARCHAR(120) NOT NULL,
+  caste_category VARCHAR(20) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY caste_certificates_aadhaar_uq (aadhaar_number),
+  UNIQUE KEY caste_certificates_number_uq (caste_certificate_number),
+  INDEX idx_caste_certificates_category (caste_category)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS panchayat_dues (
@@ -367,4 +398,23 @@ CREATE TABLE IF NOT EXISTS email_verification_otps (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY email_verification_email_uq (email),
   INDEX email_verification_expiry_idx (expires_at)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS nomination_email_otps (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  aadhaar_ref VARCHAR(50) NOT NULL,
+  email VARCHAR(120) NOT NULL,
+  otp_hash CHAR(64) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  resend_after DATETIME NOT NULL,
+  daily_send_date DATE NOT NULL,
+  daily_send_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  attempt_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  verified_at DATETIME DEFAULT NULL,
+  used_at DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY nomination_email_otp_user_aadhaar_uq (user_id, aadhaar_ref),
+  INDEX nomination_email_otp_expiry_idx (expires_at)
 ) ENGINE=InnoDB;

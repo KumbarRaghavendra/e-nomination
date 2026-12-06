@@ -14,7 +14,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         verifyCsrf();
 
-        foreach (['election_name', 'election_year', 'notification_message', 'nomination_deadline', 'target_district_id', 'target_mandal_id', 'target_village_name'] as $field) {
+        foreach (['election_name', 'election_year', 'notification_message', 'nomination_deadline', 'withdrawal_deadline', 'target_district_id', 'target_mandal_id', 'target_village_name'] as $field) {
             if (isset($_POST[$field]) && !is_scalar($_POST[$field])) {
                 throw new RuntimeException('Enter valid election notification details.');
             }
@@ -23,6 +23,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $electionYear = filter_var($_POST['election_year'] ?? null, FILTER_VALIDATE_INT);
         $notificationMessage = trim((string) ($_POST['notification_message'] ?? ''));
         $deadlineInput = trim((string) ($_POST['nomination_deadline'] ?? ''));
+        $withdrawalDeadlineInput = trim((string) ($_POST['withdrawal_deadline'] ?? ''));
         $districtInput = trim((string) ($_POST['target_district_id'] ?? ''));
         $mandalInput = trim((string) ($_POST['target_mandal_id'] ?? ''));
         $targetVillageName = trim((string) ($_POST['target_village_name'] ?? ''));
@@ -175,6 +176,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException('The nomination deadline must be in the future.');
         }
 
+        $withdrawalDeadline = null;
+        if ($withdrawalDeadlineInput !== '') {
+            $withdrawalDeadline = DateTimeImmutable::createFromFormat('!Y-m-d\TH:i', $withdrawalDeadlineInput);
+            $withdrawalErrors = DateTimeImmutable::getLastErrors();
+            if (
+                !$withdrawalDeadline
+                || ($withdrawalErrors !== false && ($withdrawalErrors['warning_count'] > 0 || $withdrawalErrors['error_count'] > 0))
+                || $withdrawalDeadline->format('Y-m-d\TH:i') !== $withdrawalDeadlineInput
+            ) {
+                throw new RuntimeException('Enter a valid withdrawal deadline.');
+            }
+            $withdrawalCheck = db()->prepare('SELECT CAST(:deadline AS DATETIME) > NOW()');
+            $withdrawalCheck->execute(['deadline' => $withdrawalDeadline->format('Y-m-d H:i:s')]);
+            if (!(bool) $withdrawalCheck->fetchColumn()) {
+                throw new RuntimeException('The withdrawal deadline must be in the future.');
+            }
+        }
+
         $pdo = db();
         $pdo->beginTransaction();
         try {
@@ -211,10 +230,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $insert = $pdo->prepare(
                 "INSERT INTO elections (
                     election_name, election_year, target_district_id, target_mandal_id, target_village_name,
-                    notification_message, nomination_deadline, status
+                    notification_message, nomination_deadline, withdrawal_deadline, status
                  ) VALUES (
                     :election_name, :election_year, :target_district_id, :target_mandal_id, :target_village_name,
-                    :notification_message, :nomination_deadline, 'ACTIVE'
+                    :notification_message, :nomination_deadline, :withdrawal_deadline, 'ACTIVE'
                  )"
             );
             $insert->execute([
@@ -225,6 +244,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'target_village_name' => $targetVillageName !== '' ? $targetVillageName : null,
                 'notification_message' => $notificationMessage,
                 'nomination_deadline' => $deadline->format('Y-m-d H:i:s'),
+                'withdrawal_deadline' => $withdrawalDeadline ? $withdrawalDeadline->format('Y-m-d H:i:s') : null,
             ]);
             $electionId = (int) $pdo->lastInsertId();
 
@@ -348,6 +368,10 @@ require_once __DIR__ . '/../includes/header.php';
             <label for="nomination_deadline" class="form-label">Nomination deadline</label>
             <input id="nomination_deadline" name="nomination_deadline" type="datetime-local" min="<?= htmlspecialchars((new DateTimeImmutable())->format('Y-m-d\TH:i'), ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars((string) ($_POST['nomination_deadline'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" class="form-control" required>
         </div>
+        <div class="col-md-3">
+            <label for="withdrawal_deadline" class="form-label">Withdrawal deadline <span class="text-muted">(optional)</span></label>
+            <input id="withdrawal_deadline" name="withdrawal_deadline" type="datetime-local" min="<?= htmlspecialchars((new DateTimeImmutable())->format('Y-m-d\TH:i'), ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars((string) ($_POST['withdrawal_deadline'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" class="form-control">
+        </div>
         <div class="col-md-4">
             <label for="target_district_id" class="form-label">Target district <span class="text-muted">(optional)</span></label>
             <select id="target_district_id" name="target_district_id" class="form-select">
@@ -400,7 +424,7 @@ require_once __DIR__ . '/../includes/header.php';
                     </div>
                 <?php endforeach; ?>
             </div>
-            <div class="form-text mt-2">Women reservations require Female candidates; all reservations require an exact caste-category match. Village targets apply only to Gram Sarpanch positions.</div>
+            <div class="form-text mt-2">General reservations are open to every caste category. SC/ST/OBC reservations require a matching caste category. Women reservations require Female candidates. Village targets apply only to Gram Sarpanch positions.</div>
         </div>
         <div class="col-12" id="mptc_reservations_section" hidden>
             <h4 class="h6 mb-2">MPTC reservations by seat number</h4>
@@ -424,7 +448,7 @@ require_once __DIR__ . '/../includes/header.php';
     <div class="table-responsive">
         <table class="table table-striped table-bordered align-middle">
             <thead>
-                <tr><th>Election type / name</th><th>Year</th><th>Target areas</th><th>Reservations</th><th>Nomination deadline</th><th>Status</th><th>Notification</th></tr>
+                <tr><th>Election type / name</th><th>Year</th><th>Target areas</th><th>Reservations</th><th>Nomination deadline</th><th>Withdrawal deadline</th><th>Status</th><th>Notification</th><th>Deadlines</th></tr>
             </thead>
             <tbody>
                 <?php foreach ($elections as $election): ?>
@@ -434,12 +458,14 @@ require_once __DIR__ . '/../includes/header.php';
                         <td><?= htmlspecialchars($election['notification_areas']) ?></td>
                         <td><?= htmlspecialchars($election['reservation_summary'] ?: 'None') ?></td>
                         <td><?= htmlspecialchars($election['nomination_deadline'] ?? 'No deadline set') ?></td>
+                        <td><?= htmlspecialchars($election['withdrawal_deadline'] ?? 'Not set') ?></td>
                         <td>
                             <span class="badge <?= $election['status'] === 'ACTIVE' ? 'bg-success' : 'bg-secondary' ?>">
                                 <?= htmlspecialchars($election['status'] === 'ACTIVE' ? 'Active' : 'Inactive') ?>
                             </span>
                         </td>
                         <td><?= htmlspecialchars($election['notification_message'] ?: '-') ?></td>
+                        <td><a class="btn btn-sm btn-outline-primary" href="<?= htmlspecialchars(appUrl('/admin/election_deadlines.php?election_id=' . (int) $election['id']), ENT_QUOTES, 'UTF-8') ?>">Manage</a></td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>

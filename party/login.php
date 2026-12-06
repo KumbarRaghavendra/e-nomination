@@ -19,7 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
              FROM party_admins pa
              JOIN parties p ON p.id = pa.party_id
              JOIN districts d ON d.id = pa.district_id
-             WHERE pa.username = :username
+             WHERE BINARY pa.username = BINARY :username
                AND pa.is_active = 1
                AND p.is_active = 1
              LIMIT 1'

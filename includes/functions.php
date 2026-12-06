@@ -168,6 +168,7 @@ function formatStatus(string $status): string
         'APPROVED' => 'Approved',
         'REJECTED' => 'Rejected',
         'PUBLISHED' => 'Published',
+        'WITHDRAWN' => 'Withdrawn',
     ];
     return $map[$status] ?? ucfirst(strtolower(str_replace('_', ' ', $status)));
 }
@@ -185,6 +186,7 @@ function statusBadge(string $status): string
         'WAITING_FOR_B_FORM' => 'bg-primary',
         'PARTY_SELECTED' => 'bg-success',
         'NOT_SELECTED' => 'bg-dark',
+        'WITHDRAWN' => 'bg-dark',
         'SYMBOL_PENDING' => 'bg-warning text-dark',
         'APPROVED' => 'bg-success',
         'REJECTED' => 'bg-danger',
@@ -200,8 +202,70 @@ function deactivateExpiredElections(): int
          SET status = 'INACTIVE'
          WHERE status = 'ACTIVE'
            AND nomination_deadline IS NOT NULL
-           AND nomination_deadline <= NOW()"
+           AND nomination_deadline <= NOW()
+           AND NOT EXISTS (
+               SELECT 1
+               FROM election_area_deadlines area_deadline
+               WHERE area_deadline.election_id = elections.id
+                 AND area_deadline.nomination_deadline > NOW()
+           )"
     );
+}
+
+function fetchElectionDeadlineForArea(int $electionId, int $positionId, int $areaId, string $deadlineType): ?string
+{
+    if (!in_array($deadlineType, ['nomination', 'withdrawal'], true)) {
+        throw new RuntimeException('Invalid election deadline type.');
+    }
+
+    $column = $deadlineType . '_deadline';
+    $stmt = db()->prepare(
+        'SELECT COALESCE(area_deadline.' . $column . ', e.' . $column . ')
+         FROM elections e
+         LEFT JOIN election_area_deadlines area_deadline
+           ON area_deadline.election_id = e.id
+          AND area_deadline.position_id = :position_id
+          AND area_deadline.area_id = :area_id
+         WHERE e.id = :election_id
+         LIMIT 1'
+    );
+    $stmt->execute([
+        'position_id' => $positionId,
+        'area_id' => $areaId,
+        'election_id' => $electionId,
+    ]);
+    $deadline = $stmt->fetchColumn();
+    return $deadline === false || $deadline === null ? null : (string) $deadline;
+}
+
+function isElectionDeadlineOpen(?string $deadline): bool
+{
+    if ($deadline === null) {
+        return true;
+    }
+    $stmt = db()->prepare('SELECT CAST(:deadline AS DATETIME) > NOW()');
+    $stmt->execute(['deadline' => $deadline]);
+    return (bool) $stmt->fetchColumn();
+}
+
+function isAnyElectionNominationDeadlineOpen(int $electionId): bool
+{
+    $stmt = db()->prepare(
+        'SELECT CASE
+             WHEN e.nomination_deadline IS NULL OR e.nomination_deadline > NOW()
+               OR EXISTS (
+                   SELECT 1
+                   FROM election_area_deadlines area_deadline
+                   WHERE area_deadline.election_id = e.id
+                     AND area_deadline.nomination_deadline > NOW()
+               )
+             THEN 1 ELSE 0
+         END
+         FROM elections e
+         WHERE e.id = :election_id'
+    );
+    $stmt->execute(['election_id' => $electionId]);
+    return (bool) $stmt->fetchColumn();
 }
 
 function electionReservationOptions(): array
@@ -265,15 +329,16 @@ function isCandidateEligibleForElectionReservation(?string $reservation, string 
     $womenOnly = substr($reservation, -6) === '_WOMEN';
     $baseCategory = $womenOnly ? substr($reservation, 0, -6) : $reservation;
     $casteCategories = [
-        'GENERAL' => 'General',
         'SC' => 'SC',
         'ST' => 'ST',
         'OBC' => 'OBC',
     ];
-    if (!isset($casteCategories[$baseCategory]) || $casteCategories[$baseCategory] !== $casteCategory) {
+    if ($baseCategory !== 'GENERAL'
+        && (!isset($casteCategories[$baseCategory]) || $casteCategories[$baseCategory] !== $casteCategory)
+    ) {
         return false;
     }
-    return !$womenOnly || $gender === 'Female';
+    return !$womenOnly || strcasecmp(trim($gender), 'Female') === 0;
 }
 
 function candidateContestVillageName(string $positionCode, int $mandalId, int $areaId): ?string
@@ -382,12 +447,21 @@ function fetchElections(): array
     return db()->query(
         electionDisplaySelectSql() . "
          WHERE status = 'ACTIVE'
-           AND (nomination_deadline IS NULL OR nomination_deadline > NOW())
+           AND (
+               e.nomination_deadline IS NULL
+               OR e.nomination_deadline > NOW()
+               OR EXISTS (
+                   SELECT 1
+                   FROM election_area_deadlines area_deadline
+                   WHERE area_deadline.election_id = e.id
+                     AND area_deadline.nomination_deadline > NOW()
+               )
+           )
          ORDER BY election_name ASC, election_year DESC, e.id DESC"
     )->fetchAll();
 }
 
-function isElectionAvailableForMandal(
+function isElectionAreaInScope(
     int $electionId,
     int $districtId,
     int $mandalId,
@@ -395,16 +469,17 @@ function isElectionAvailableForMandal(
     ?int $areaId = null
 ): bool
 {
-    deactivateExpiredElections();
     $selectedVillageName = null;
     $checkVillageScope = $positionId !== null && $positionId > 0 && $areaId !== null && $areaId > 0;
+    $positionCode = false;
     if ($checkVillageScope) {
         $positionQuery = db()->prepare('SELECT code FROM positions WHERE id = :position_id LIMIT 1');
         $positionQuery->execute(['position_id' => $positionId]);
         $positionCode = $positionQuery->fetchColumn();
-        if ($positionCode !== false) {
-            $selectedVillageName = candidateContestVillageName((string) $positionCode, $mandalId, $areaId);
+        if ($positionCode === false) {
+            return false;
         }
+        $selectedVillageName = candidateContestVillageName((string) $positionCode, $mandalId, $areaId);
     }
 
     $stmt = db()->prepare(
@@ -414,8 +489,6 @@ function isElectionAvailableForMandal(
          LEFT JOIN election_mandals target
            ON target.election_id = e.id AND target.mandal_id = m.id
          WHERE e.id = :election_id
-           AND e.status = 'ACTIVE'
-           AND (e.nomination_deadline IS NULL OR e.nomination_deadline > NOW())
            AND (e.target_district_id IS NULL OR e.target_district_id = m.district_id)
            AND (e.target_mandal_id IS NULL OR e.target_mandal_id = m.id)
            AND (
@@ -441,13 +514,45 @@ function isElectionAvailableForMandal(
     return (int) $stmt->fetchColumn() === 1;
 }
 
+function isElectionAvailableForMandal(
+    int $electionId,
+    int $districtId,
+    int $mandalId,
+    ?int $positionId = null,
+    ?int $areaId = null
+): bool {
+    deactivateExpiredElections();
+    $activeElection = db()->prepare("SELECT COUNT(*) FROM elections WHERE id = :election_id AND status = 'ACTIVE'");
+    $activeElection->execute(['election_id' => $electionId]);
+    if ((int) $activeElection->fetchColumn() !== 1
+        || !isElectionAreaInScope($electionId, $districtId, $mandalId, $positionId, $areaId)
+    ) {
+        return false;
+    }
+
+    if ($positionId !== null && $positionId > 0 && $areaId !== null && $areaId > 0) {
+        return isElectionDeadlineOpen(fetchElectionDeadlineForArea($electionId, $positionId, $areaId, 'nomination'));
+    }
+    return isAnyElectionNominationDeadlineOpen($electionId);
+}
+
 function fetchElectionNotifications(int $userId): array
 {
     deactivateExpiredElections();
     $stmt = db()->prepare(
         electionDisplaySelectSql(
             'e.id, e.election_name, e.election_year, e.notification_message, e.nomination_deadline,
-             CASE WHEN e.nomination_deadline IS NOT NULL AND e.nomination_deadline <= NOW() THEN 1 ELSE 0 END AS deadline_passed'
+             CASE
+                 WHEN e.nomination_deadline IS NOT NULL
+                   AND e.nomination_deadline <= NOW()
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM election_area_deadlines area_deadline
+                       WHERE area_deadline.election_id = e.id
+                         AND area_deadline.nomination_deadline > NOW()
+                   )
+                 THEN 1 ELSE 0
+             END AS deadline_passed'
         ) . "
          WHERE e.status = 'ACTIVE'
            AND (
@@ -725,6 +830,7 @@ function getVerificationStatusLabel(string $status): string
         'MATCHED' => 'Matched',
         'MISMATCHED' => 'Mismatched',
         'RECORD NOT FOUND' => 'Record not found',
+        'INCOMPLETE RECORD' => 'Identity record is incomplete',
         'NO PENDING DUES' => 'No pending dues',
         'PENDING DUES' => 'Pending dues',
         'NO RECORD FOUND' => 'No police cases found; police check clear',
@@ -733,30 +839,68 @@ function getVerificationStatusLabel(string $status): string
         'RECORD FOUND' => 'Active police case found',
         'ACTIVE CASE FOUND' => 'Active police case found',
         'PENDING MANUAL REVIEW' => 'Awaiting police station decision',
+        'NOT FORWARDED' => 'Not forwarded to police',
         'VERIFICATION UNAVAILABLE' => 'Verification unavailable',
     ];
     return $map[$status] ?? $status;
 }
 
-function runVerification(int $nominationId): void
+function runVerification(int $nominationId): bool
 {
     $nomination = fetchNominationById($nominationId);
     if (!$nomination) {
         throw new RuntimeException('Nomination could not be loaded for verification.');
     }
 
-    $aadhaarStmt = db()->prepare('SELECT * FROM dummy_aadhaar_records WHERE aadhaar_ref = :aadhaar_ref LIMIT 1');
+    $aadhaarStmt = db()->prepare(
+        'SELECT *
+         FROM dummy_aadhaar_records
+         WHERE LOWER(TRIM(aadhaar_ref)) = LOWER(TRIM(:aadhaar_ref))
+         LIMIT 1'
+    );
     $aadhaarStmt->execute(['aadhaar_ref' => $nomination['aadhaar_ref']]);
     $aadhaar = $aadhaarStmt->fetch();
 
     $nativeStatus = 'RECORD NOT FOUND';
+    $identityMismatchFields = [];
     if ($aadhaar) {
-        $isMatch = strtolower(trim($aadhaar['candidate_name'])) === strtolower(trim($nomination['candidate_name']))
-            && strtolower(trim($aadhaar['village'])) === strtolower(trim($nomination['native_village']));
-        $nativeStatus = $isMatch ? 'MATCHED' : 'MISMATCHED';
+        $requiredIdentityFields = ['candidate_name', 'dob', 'gender', 'email', 'address', 'village'];
+        $identityRecordIncomplete = false;
+        foreach ($requiredIdentityFields as $field) {
+            if (trim((string) ($aadhaar[$field] ?? '')) === '') {
+                $identityRecordIncomplete = true;
+                break;
+            }
+        }
+
+        if ($identityRecordIncomplete) {
+            $nativeStatus = 'INCOMPLETE RECORD';
+        } else {
+            $caseInsensitiveFields = [
+                'candidate_name' => ['candidate_name', 'name'],
+                'gender' => ['gender', 'gender'],
+                'email' => ['email', 'email'],
+                'address' => ['address', 'address'],
+                'village' => ['native_village', 'native village'],
+            ];
+            foreach ($caseInsensitiveFields as $recordField => [$nominationField, $label]) {
+                if (strcasecmp(trim((string) $aadhaar[$recordField]), trim((string) $nomination[$nominationField])) !== 0) {
+                    $identityMismatchFields[] = $label;
+                }
+            }
+            if ((string) $aadhaar['dob'] !== (string) $nomination['dob']) {
+                $identityMismatchFields[] = 'date of birth';
+            }
+            $nativeStatus = $identityMismatchFields ? 'MISMATCHED' : 'MATCHED';
+        }
     }
 
-    $duesStmt = db()->prepare('SELECT * FROM panchayat_dues WHERE aadhaar_ref = :aadhaar_ref LIMIT 1');
+    $duesStmt = db()->prepare(
+        'SELECT *
+         FROM panchayat_dues
+         WHERE LOWER(TRIM(aadhaar_ref)) = LOWER(TRIM(:aadhaar_ref))
+         LIMIT 1'
+    );
     $duesStmt->execute(['aadhaar_ref' => $nomination['aadhaar_ref']]);
     $dues = $duesStmt->fetch();
     $panchayatStatus = 'RECORD NOT FOUND';
@@ -764,13 +908,13 @@ function runVerification(int $nominationId): void
         $panchayatStatus = ((float) $dues['pending_due_amount'] > 0 || strtolower($dues['dues_status']) !== 'cleared') ? 'PENDING DUES' : 'NO PENDING DUES';
     }
 
-    $policeStatus = 'PENDING MANUAL REVIEW';
     $eligible = $nativeStatus === 'MATCHED' && $panchayatStatus === 'NO PENDING DUES';
+    $policeStatus = $eligible ? 'PENDING MANUAL REVIEW' : 'NOT FORWARDED';
     $nextStatus = 'POLICE_REVIEW';
     $reason = 'Automated checks passed. Awaiting police station review.';
     $rejectionReasons = [];
     if ($nativeStatus === 'MISMATCHED') {
-        $rejectionReasons[] = 'Candidate name or native village does not match the identity record.';
+        $rejectionReasons[] = 'Submitted identity details do not match the identity record: ' . implode(', ', $identityMismatchFields) . '.';
     }
     if ($panchayatStatus === 'PENDING DUES') {
         $rejectionReasons[] = 'Panchayat verification found pending dues.';
@@ -783,6 +927,8 @@ function runVerification(int $nominationId): void
         $reviewReasons = [];
         if ($nativeStatus === 'RECORD NOT FOUND') {
             $reviewReasons[] = 'identity record not found';
+        } elseif ($nativeStatus === 'INCOMPLETE RECORD') {
+            $reviewReasons[] = 'identity record is missing details required for validation';
         }
         if ($panchayatStatus === 'RECORD NOT FOUND') {
             $reviewReasons[] = 'panchayat dues record not found';
@@ -809,12 +955,13 @@ function runVerification(int $nominationId): void
 
     db()->prepare('UPDATE nominations SET status = :status, verification_summary = :summary, reason = :reason, updated_at = NOW() WHERE id = :id')->execute([
         'status' => $nextStatus,
-        'summary' => 'Native: ' . $nativeStatus . '; Panchayat: ' . $panchayatStatus . '; Police: ' . $policeStatus,
+        'summary' => 'Identity: ' . $nativeStatus . '; Panchayat: ' . $panchayatStatus . '; Police: ' . $policeStatus,
         'reason' => $reason,
         'id' => $nominationId,
     ]);
 
     addStatusHistory($nominationId, 'SUBMITTED', $nextStatus, 'system', $reason);
+    return $eligible;
 }
 
 function getPoliceReviewCounts(int $stationId): array
@@ -822,11 +969,26 @@ function getPoliceReviewCounts(int $stationId): array
     $stmt = db()->prepare(
         "SELECT
             COUNT(*) AS total,
-            SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS pending,
-            SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END) AS approved,
-            SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected
-         FROM police_reviews
-         WHERE police_station_id = :station_id"
+            SUM(CASE WHEN pr.status = 'PENDING' THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN pr.status = 'APPROVED' THEN 1 ELSE 0 END) AS approved,
+            SUM(CASE WHEN pr.status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected
+         FROM police_reviews pr
+         JOIN nominations n ON n.id = pr.nomination_id
+         WHERE pr.police_station_id = :station_id
+           AND n.status <> 'WITHDRAWN'
+           AND (n.status <> 'REJECTED' OR pr.status = 'REJECTED')
+           AND EXISTS (
+               SELECT 1
+               FROM verification_results check_result
+               WHERE check_result.nomination_id = n.id
+                 AND check_result.id = (
+                     SELECT MAX(latest_check.id)
+                     FROM verification_results latest_check
+                     WHERE latest_check.nomination_id = n.id
+                 )
+                 AND check_result.native_status = 'MATCHED'
+                 AND check_result.panchayat_status = 'NO PENDING DUES'
+           )"
     );
     $stmt->execute(['station_id' => $stationId]);
     $counts = $stmt->fetch() ?: [];
@@ -841,17 +1003,24 @@ function getPoliceReviewCounts(int $stationId): array
 function getPartyNominationCounts(int $partyId, int $districtId): array
 {
     $counts = ['total' => 0, 'pending' => 0, 'selected' => 0, 'rejected' => 0];
-    $stmt = db()->prepare("SELECT status, COUNT(*) AS c FROM nominations WHERE party_id = :party_id AND district_id = :district_id AND status <> 'DRAFT' GROUP BY status");
+    $stmt = db()->prepare(
+        "SELECT status, COUNT(*) AS c
+         FROM nominations
+         WHERE party_id = :party_id
+           AND district_id = :district_id
+           AND status IN ('WAITING_FOR_PARTY_SELECTION', 'PARTY_SELECTED', 'WAITING_FOR_B_FORM', 'PUBLISHED', 'NOT_SELECTED')
+         GROUP BY status"
+    );
     $stmt->execute(['party_id' => $partyId, 'district_id' => $districtId]);
     foreach ($stmt->fetchAll() as $row) {
         $counts['total'] += (int) $row['c'];
-        if (in_array($row['status'], ['WAITING_FOR_PARTY_SELECTION', 'SUBMITTED', 'VERIFYING', 'UNDER_REVIEW', 'POLICE_REVIEW', 'PENDING'], true)) {
+        if ($row['status'] === 'WAITING_FOR_PARTY_SELECTION') {
             $counts['pending'] += (int) $row['c'];
         }
-        if (in_array($row['status'], ['PARTY_SELECTED', 'PUBLISHED'], true)) {
+        if (in_array($row['status'], ['PARTY_SELECTED', 'WAITING_FOR_B_FORM', 'PUBLISHED'], true)) {
             $counts['selected'] += (int) $row['c'];
         }
-        if ($row['status'] === 'NOT_SELECTED' || $row['status'] === 'REJECTED') {
+        if ($row['status'] === 'NOT_SELECTED') {
             $counts['rejected'] += (int) $row['c'];
         }
     }

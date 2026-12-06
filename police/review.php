@@ -42,8 +42,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$review) {
                 throw new RuntimeException('This request is not assigned to your police station.');
             }
+            if ($review['nomination_status'] === 'WITHDRAWN') {
+                throw new RuntimeException('This nomination has been withdrawn and can no longer be reviewed.');
+            }
+            if (!in_array($review['nomination_status'], ['POLICE_REVIEW', 'UNDER_REVIEW'], true)) {
+                throw new RuntimeException('This nomination has not passed the previous validation stage or is no longer available for police review.');
+            }
             if ($review['review_status'] !== 'PENDING') {
                 throw new RuntimeException('This police request already has a decision.');
+            }
+
+            $checksQuery = $pdo->prepare(
+                'SELECT native_status, panchayat_status
+                 FROM verification_results
+                 WHERE nomination_id = :nomination_id
+                 ORDER BY id DESC
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $checksQuery->execute(['nomination_id' => $review['nomination_id']]);
+            $checks = $checksQuery->fetch();
+            if (!$checks
+                || $checks['native_status'] !== 'MATCHED'
+                || $checks['panchayat_status'] !== 'NO PENDING DUES'
+            ) {
+                throw new RuntimeException('This nomination has not passed identity and panchayat dues validation.');
             }
 
             $decision = $action === 'approve' ? 'APPROVED' : 'REJECTED';
@@ -72,20 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $reason = 'Rejected by ' . $officer['station_name'] . '.';
                 }
             } else {
-                $checksQuery = $pdo->prepare(
-                    'SELECT native_status, panchayat_status
-                     FROM verification_results
-                     WHERE nomination_id = :nomination_id
-                     ORDER BY id DESC
-                     LIMIT 1'
-                );
-                $checksQuery->execute(['nomination_id' => $review['nomination_id']]);
-                $checks = $checksQuery->fetch();
-                $automatedChecksPassed = $checks
-                    && $checks['native_status'] === 'MATCHED'
-                    && $checks['panchayat_status'] === 'NO PENDING DUES';
-
-                if ($automatedChecksPassed && in_array($nominationStatus, ['POLICE_REVIEW', 'UNDER_REVIEW'], true)) {
+                if (in_array($nominationStatus, ['POLICE_REVIEW', 'UNDER_REVIEW'], true)) {
                     if ($review['nomination_type'] === 'party') {
                         $nextStatus = 'WAITING_FOR_PARTY_SELECTION';
                         $reason = 'Police station approved. Awaiting party ticket selection.';
@@ -153,7 +163,8 @@ $detailQuery = db()->prepare(
     'SELECT pr.*, n.id AS nomination_id, n.status AS nomination_status, n.nomination_type,
             n.candidate_name, n.dob, n.gender, n.mobile, n.email, n.aadhaar_ref, n.address,
             n.native_village, n.verification_summary, n.reason, n.created_at AS nomination_created_at,
-            e.election_name, pos.name AS position_name, d.district_name, m.mandal_name,
+            e.election_name, pos.name AS position_name, COALESCE(zc.name, mc.name) AS constituency_name,
+            d.district_name, m.mandal_name,
             ps.station_name,
             party.party_name, vr.native_status, vr.panchayat_status,
             symbol.symbol_name
@@ -161,6 +172,8 @@ $detailQuery = db()->prepare(
      JOIN nominations n ON n.id = pr.nomination_id
      JOIN elections e ON e.id = n.election_id
      JOIN positions pos ON pos.id = n.position_id
+     LEFT JOIN zptc_constituencies zc ON zc.id = n.constituency_id AND pos.code = \'ZPTC\'
+     LEFT JOIN mptc_constituencies mc ON mc.id = n.constituency_id AND pos.code = \'MPTC\'
      JOIN districts d ON d.id = n.district_id
      JOIN mandals m ON m.id = n.mandal_id
      JOIN police_stations ps ON ps.id = pr.police_station_id
@@ -200,7 +213,7 @@ require_once __DIR__ . '/../includes/header.php';
             </div>
             <div class="police-detail-grid">
                 <div><span>Election</span><strong><?= htmlspecialchars($review['election_name']) ?></strong></div>
-                <div><span>Position</span><strong><?= htmlspecialchars($review['position_name']) ?></strong></div>
+                <div><span>Position</span><strong><?= htmlspecialchars($review['position_name'] . (!empty($review['constituency_name']) ? ' - ' . $review['constituency_name'] : '')) ?></strong></div>
                 <div><span>Date of birth</span><strong><?= htmlspecialchars($review['dob']) ?></strong></div>
                 <div><span>Gender</span><strong><?= htmlspecialchars($review['gender']) ?></strong></div>
                 <div><span>Phone</span><strong><?= htmlspecialchars($review['mobile']) ?></strong></div>

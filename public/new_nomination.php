@@ -158,6 +158,14 @@ function saveCandidateNominationDraft(array $post, array $files, int $userId, ?i
                 $insertDocument->execute($documentValues);
             }
         }
+        $invalidateVerifiedOtp = $pdo->prepare(
+            'UPDATE nomination_email_otps
+             SET used_at = NOW(), resend_after = NOW()
+             WHERE user_id = :user_id
+               AND verified_at IS NOT NULL
+               AND used_at IS NULL'
+        );
+        $invalidateVerifiedOtp->execute(['user_id' => $userId]);
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -190,10 +198,13 @@ $formValues = $draft ?: [];
 $savedDocuments = [];
 if ($draft) {
     $formValues['area_id'] = $draft['constituency_id'] ?: ($draft['gram_panchayat_id'] ?: $draft['ward_id']);
-    $savedDocumentsQuery = db()->prepare('SELECT document_type, original_name FROM nomination_documents WHERE nomination_id = :nomination_id');
+    $savedDocumentsQuery = db()->prepare('SELECT id, document_type, original_name FROM nomination_documents WHERE nomination_id = :nomination_id');
     $savedDocumentsQuery->execute(['nomination_id' => $draftId]);
     foreach ($savedDocumentsQuery->fetchAll() as $savedDocument) {
-        $savedDocuments[$savedDocument['document_type']] = $savedDocument['original_name'];
+        $savedDocuments[$savedDocument['document_type']] = [
+            'id' => (int) $savedDocument['id'],
+            'original_name' => $savedDocument['original_name'],
+        ];
     }
 }
 
@@ -292,6 +303,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $aadhaarRef = trim($_POST['aadhaar_ref']);
         $address = trim($_POST['address']);
         $nativeVillage = trim($_POST['native_village']);
+
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new RuntimeException('Enter a valid email address.');
+        }
+        $aadhaarRecordQuery = db()->prepare(
+            'SELECT aadhaar_ref, email
+             FROM dummy_aadhaar_records
+             WHERE LOWER(TRIM(aadhaar_ref)) = LOWER(TRIM(:aadhaar_ref))
+             LIMIT 1'
+        );
+        $aadhaarRecordQuery->execute(['aadhaar_ref' => $aadhaarRef]);
+        $aadhaarRecord = $aadhaarRecordQuery->fetch();
+        if (
+            !$aadhaarRecord
+            || trim((string) $aadhaarRecord['email']) === ''
+            || !hash_equals(strtolower(trim((string) $aadhaarRecord['email'])), $email)
+        ) {
+            throw new RuntimeException('The candidate email must match the email registered for this Aadhaar/reference number.');
+        }
+        $canonicalAadhaarRef = (string) $aadhaarRecord['aadhaar_ref'];
+        $nominationOtpQuery = db()->prepare(
+            'SELECT id
+             FROM nomination_email_otps
+             WHERE user_id = :user_id
+               AND aadhaar_ref = :aadhaar_ref
+               AND email = :email
+               AND verified_at IS NOT NULL
+               AND used_at IS NULL
+               AND expires_at > NOW()
+             LIMIT 1'
+        );
+        $nominationOtpQuery->execute([
+            'user_id' => (int) currentUser()['id'],
+            'aadhaar_ref' => $canonicalAadhaarRef,
+            'email' => $email,
+        ]);
+        $nominationOtpId = (int) $nominationOtpQuery->fetchColumn();
+        if ($nominationOtpId <= 0) {
+            throw new RuntimeException('Verify the OTP sent to the email registered for this Aadhaar/reference number before submitting.');
+        }
 
         $stationQuery = db()->prepare(
             'SELECT id
@@ -404,10 +455,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $replacedDocumentNames = [];
         $pdo->beginTransaction();
         try {
+            $lockedOtp = $pdo->prepare(
+                'SELECT id
+                 FROM nomination_email_otps
+                 WHERE id = :id
+                   AND user_id = :user_id
+                   AND aadhaar_ref = :aadhaar_ref
+                   AND email = :email
+                   AND verified_at IS NOT NULL
+                   AND used_at IS NULL
+                   AND expires_at > NOW()
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $lockedOtp->execute([
+                'id' => $nominationOtpId,
+                'user_id' => (int) currentUser()['id'],
+                'aadhaar_ref' => $canonicalAadhaarRef,
+                'email' => $email,
+            ]);
+            if (!$lockedOtp->fetchColumn()) {
+                throw new RuntimeException('Your email verification expired. Request and verify a new OTP before submitting.');
+            }
+
             $lockedProfile = $pdo->prepare('SELECT caste_category FROM users WHERE id = :user_id LIMIT 1 FOR UPDATE');
             $lockedProfile->execute(['user_id' => currentUser()['id']]);
             if ($lockedProfile->fetchColumn() !== $casteCategory) {
                 throw new RuntimeException('The caste category must match the one saved on your candidate profile.');
+            }
+
+            $lockedCasteCertificate = $pdo->prepare(
+                'SELECT caste_category
+                 FROM caste_certificates
+                 WHERE LOWER(TRIM(aadhaar_number)) = LOWER(TRIM(:aadhaar_number))
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $lockedCasteCertificate->execute(['aadhaar_number' => $canonicalAadhaarRef]);
+            $verifiedCasteCategory = $lockedCasteCertificate->fetchColumn();
+            if ($verifiedCasteCategory === false || $verifiedCasteCategory === null) {
+                throw new RuntimeException('No caste certificate record was found for this Aadhaar/reference number. Please contact the election administrator.');
+            }
+            if ((string) $verifiedCasteCategory !== $casteCategory) {
+                throw new RuntimeException('The caste category does not match the caste certificate recorded for this Aadhaar/reference number.');
             }
 
             $lockedStation = $pdo->prepare(
@@ -430,10 +520,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $openElection = $pdo->prepare(
-                "SELECT id FROM elections
+                "SELECT elections.id FROM elections
+                 LEFT JOIN election_area_deadlines area_deadline
+                   ON area_deadline.election_id = elections.id
+                  AND area_deadline.position_id = :deadline_position_id
+                  AND area_deadline.area_id = :deadline_area_id
                  WHERE id = :election_id
                    AND status = 'ACTIVE'
-                   AND (nomination_deadline IS NULL OR nomination_deadline > NOW())
+                   AND (
+                       COALESCE(area_deadline.nomination_deadline, elections.nomination_deadline) IS NULL
+                       OR COALESCE(area_deadline.nomination_deadline, elections.nomination_deadline) > NOW()
+                   )
                    AND (target_district_id IS NULL OR target_district_id = :target_district_id)
                    AND (target_mandal_id IS NULL OR target_mandal_id = :target_mandal_id)
                    AND (target_village_name IS NULL OR target_village_name <=> :selected_village_name)
@@ -456,6 +553,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $openElection->execute([
                 'election_id' => $electionId,
+                'deadline_position_id' => $positionId,
+                'deadline_area_id' => $areaId,
                 'target_district_id' => $districtId,
                 'target_mandal_id' => $mandalId,
                 'selected_village_name' => $selectedContestVillageName,
@@ -573,14 +672,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->execute($nominationValues);
                 $nominationId = (int) $pdo->lastInsertId();
             }
-            $policeReview = $pdo->prepare(
-                "INSERT INTO police_reviews (nomination_id, police_station_id, status, requested_at)
-                 VALUES (:nomination_id, :police_station_id, 'PENDING', NOW())"
-            );
-            $policeReview->execute([
-                'nomination_id' => $nominationId,
-                'police_station_id' => $policeStationId,
-            ]);
             $documentExists = $pdo->prepare('SELECT stored_name FROM nomination_documents WHERE nomination_id = :nomination_id AND document_type = :document_type FOR UPDATE');
             $documentUpdate = $pdo->prepare('UPDATE nomination_documents SET original_name = :original_name, stored_name = :stored_name, mime_type = :mime_type, file_size = :file_size WHERE nomination_id = :nomination_id AND document_type = :document_type');
             $documentInsert = $pdo->prepare('INSERT INTO nomination_documents (nomination_id, document_type, original_name, stored_name, mime_type, file_size) VALUES (:nomination_id, :document_type, :original_name, :stored_name, :mime_type, :file_size)');
@@ -603,7 +694,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             addStatusHistory($nominationId, 'DRAFT', 'SUBMITTED', currentUser()['name'], 'Nomination submitted.');
-            runVerification($nominationId);
+            $automatedChecksPassed = runVerification($nominationId);
+            if ($automatedChecksPassed) {
+                $policeReview = $pdo->prepare(
+                    "INSERT INTO police_reviews (nomination_id, police_station_id, status, requested_at)
+                     VALUES (:nomination_id, :police_station_id, 'PENDING', NOW())"
+                );
+                $policeReview->execute([
+                    'nomination_id' => $nominationId,
+                    'police_station_id' => $policeStationId,
+                ]);
+            }
+            $consumeOtp = $pdo->prepare('UPDATE nomination_email_otps SET used_at = NOW() WHERE id = :id AND used_at IS NULL');
+            $consumeOtp->execute(['id' => $nominationOtpId]);
+            if ($consumeOtp->rowCount() !== 1) {
+                throw new RuntimeException('Your email verification could not be confirmed. Request and verify a new OTP before submitting.');
+            }
             $pdo->commit();
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -615,7 +721,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             removeStoredFiles([dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'nomination_documents' . DIRECTORY_SEPARATOR . basename($oldName)]);
         }
         $storedUploadPaths = [];
-        setFlash('Nomination submitted. A No Objection Certificate review request has been added to the police station queue for your selected mandal.', 'success');
+        setFlash(
+            $automatedChecksPassed
+                ? 'Nomination submitted and forwarded to the assigned police station after passing the automated checks.'
+                : 'Nomination submitted but was not forwarded to the police station because the identity or panchayat dues checks did not pass or need review.',
+            'success'
+        );
         redirect('/public/tracking.php');
     } catch (PDOException $e) {
         removeStoredFiles($storedUploadPaths);
@@ -629,6 +740,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         error_log('Unexpected nomination submission failure: ' . $e->getMessage());
         setFlash('Your nomination could not be submitted. Please try again.', 'danger');
     }
+}
+
+$nominationOtpVerified = false;
+$savedAadhaarRef = trim((string) ($formValues['aadhaar_ref'] ?? ''));
+$savedCandidateEmail = strtolower(trim((string) ($formValues['email'] ?? '')));
+if ($savedAadhaarRef !== '' && filter_var($savedCandidateEmail, FILTER_VALIDATE_EMAIL)) {
+    $savedOtpQuery = db()->prepare(
+        'SELECT otp.id
+         FROM nomination_email_otps otp
+         JOIN dummy_aadhaar_records aadhaar ON aadhaar.aadhaar_ref = otp.aadhaar_ref
+         WHERE otp.user_id = :user_id
+           AND LOWER(TRIM(aadhaar.aadhaar_ref)) = LOWER(TRIM(:aadhaar_ref))
+           AND LOWER(TRIM(aadhaar.email)) = :registry_email
+           AND otp.email = :otp_email
+           AND otp.verified_at IS NOT NULL
+           AND otp.used_at IS NULL
+           AND otp.expires_at > NOW()
+         LIMIT 1'
+    );
+    $savedOtpQuery->execute([
+        'user_id' => (int) currentUser()['id'],
+        'aadhaar_ref' => $savedAadhaarRef,
+        'registry_email' => $savedCandidateEmail,
+        'otp_email' => $savedCandidateEmail,
+    ]);
+    $nominationOtpVerified = (bool) $savedOtpQuery->fetchColumn();
 }
 
 require_once __DIR__ . '/../includes/header.php';
@@ -740,7 +877,7 @@ require_once __DIR__ . '/../includes/header.php';
                 <option value="<?= htmlspecialchars($category, ENT_QUOTES, 'UTF-8') ?>" <?= ($formValues['caste_category'] ?? $profileCasteCategory) === $category ? 'selected' : '' ?>><?= htmlspecialchars($category) ?></option>
             <?php endforeach; ?>
         </select>
-        <div class="form-text">Must match the category saved on your candidate profile.</div>
+        <div class="form-text">Must match your candidate profile and the caste category recorded for your Aadhaar/reference number.</div>
     </div>
     <div class="col-md-3">
         <label class="form-label">Date of birth</label>
@@ -761,11 +898,25 @@ require_once __DIR__ . '/../includes/header.php';
     </div>
     <div class="col-md-6">
         <label class="form-label">Email address</label>
-        <input type="email" name="email" class="form-control" value="<?= htmlspecialchars((string) ($formValues['email'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" required>
+        <input type="email" id="candidate_email" name="email" class="form-control" value="<?= htmlspecialchars((string) ($formValues['email'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" required>
     </div>
     <div class="col-md-6">
         <label class="form-label">Dummy Aadhaar/reference number</label>
-        <input type="text" name="aadhaar_ref" class="form-control" value="<?= htmlspecialchars((string) ($formValues['aadhaar_ref'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" required>
+        <input type="text" id="candidate_aadhaar_ref" name="aadhaar_ref" class="form-control" value="<?= htmlspecialchars((string) ($formValues['aadhaar_ref'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" required>
+    </div>
+    <div class="col-12">
+        <div class="border rounded p-3">
+            <p class="mb-2">Verify the email registered to this Aadhaar/reference number before submitting your nomination. Saving a draft invalidates any previous verification, so verify again when you return to submit.</p>
+            <button type="button" id="send_nomination_otp" class="btn btn-outline-primary" <?= $nominationOtpVerified ? 'hidden' : '' ?>>Send email OTP</button>
+            <div id="nomination_otp_entry" class="mt-3" hidden>
+                <label for="nomination_otp" class="form-label">6-digit email OTP</label>
+                <div class="d-flex gap-2">
+                    <input type="text" id="nomination_otp" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="nomination_otp_message">
+                    <button type="button" id="verify_nomination_otp" class="btn btn-outline-primary text-nowrap">Verify OTP</button>
+                </div>
+            </div>
+            <div id="nomination_otp_message" class="form-text mt-2" role="status" aria-live="polite"><?= $nominationOtpVerified ? 'Email verified. You can submit your nomination.' : '' ?></div>
+        </div>
     </div>
     <div class="col-md-12">
         <label class="form-label">Residential address</label>
@@ -777,26 +928,45 @@ require_once __DIR__ . '/../includes/header.php';
     </div>
     <div class="col-12">
         <h3 class="h5 mb-1">Required supporting documents</h3>
-        <p class="form-text mb-0">Documents are required to submit. You can save the draft without uploading them. PDF, JPG or PNG; maximum 5 MB per file.</p>
+        <p class="form-text mb-0">Documents are required to submit. You can save the draft without uploading them. When reopening a draft, the file selectors stay blank for security; saved documents remain attached. Upload a new file only to replace one. PDF, JPG or PNG; maximum 5 MB per file.</p>
     </div>
     <div class="col-md-4">
         <label class="form-label" for="id_proof">Government ID proof</label>
         <input type="file" id="id_proof" name="id_proof" class="form-control" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
-        <div class="form-text"><?= isset($savedDocuments['id_proof']) ? 'Saved: ' . htmlspecialchars($savedDocuments['id_proof']) . '. Choose another file to replace it.' : 'PDF, JPG or PNG · up to 5 MB' ?></div>
+        <div class="form-text">
+            <?php if (isset($savedDocuments['id_proof'])): ?>
+                Saved: <a href="<?= htmlspecialchars(appUrl('/public/document.php?id=' . $savedDocuments['id_proof']['id'] . '&inline=1'), ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener"><?= htmlspecialchars($savedDocuments['id_proof']['original_name'], ENT_QUOTES, 'UTF-8') ?></a>. Leave empty to keep it, or choose another file to replace it.
+            <?php else: ?>
+                PDF, JPG or PNG · up to 5 MB
+            <?php endif; ?>
+        </div>
     </div>
     <div class="col-md-4">
         <label class="form-label" for="residence_proof">Residence proof</label>
         <input type="file" id="residence_proof" name="residence_proof" class="form-control" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
-        <div class="form-text"><?= isset($savedDocuments['residence_proof']) ? 'Saved: ' . htmlspecialchars($savedDocuments['residence_proof']) . '. Choose another file to replace it.' : 'PDF, JPG or PNG · up to 5 MB' ?></div>
+        <div class="form-text">
+            <?php if (isset($savedDocuments['residence_proof'])): ?>
+                Saved: <a href="<?= htmlspecialchars(appUrl('/public/document.php?id=' . $savedDocuments['residence_proof']['id'] . '&inline=1'), ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener"><?= htmlspecialchars($savedDocuments['residence_proof']['original_name'], ENT_QUOTES, 'UTF-8') ?></a>. Leave empty to keep it, or choose another file to replace it.
+            <?php else: ?>
+                PDF, JPG or PNG · up to 5 MB
+            <?php endif; ?>
+        </div>
     </div>
     <div class="col-md-4">
         <label class="form-label" for="candidate_photo">Candidate photo</label>
         <input type="file" id="candidate_photo" name="candidate_photo" class="form-control" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
-        <div class="form-text"><?= isset($savedDocuments['candidate_photo']) ? 'Saved: ' . htmlspecialchars($savedDocuments['candidate_photo']) . '. Choose another file to replace it.' : 'JPG or PNG · up to 5 MB' ?></div>
+        <div class="form-text">
+            <?php if (isset($savedDocuments['candidate_photo'])): ?>
+                Saved: <a href="<?= htmlspecialchars(appUrl('/public/document.php?id=' . $savedDocuments['candidate_photo']['id'] . '&inline=1'), ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener"><?= htmlspecialchars($savedDocuments['candidate_photo']['original_name'], ENT_QUOTES, 'UTF-8') ?></a>. Leave empty to keep it, or choose another file to replace it.
+            <?php else: ?>
+                JPG or PNG · up to 5 MB
+            <?php endif; ?>
+        </div>
     </div>
     <div class="col-12">
         <button type="submit" name="action" value="save_draft" class="btn btn-outline-secondary btn-lg" formnovalidate>Save Draft</button>
-        <button id="nomination_submit" type="submit" class="btn btn-primary btn-lg" <?= !$elections || !$hasProfileCasteCategory ? 'disabled' : '' ?>>Submit Nomination</button>
+        <button id="nomination_submit" type="submit" class="btn btn-primary btn-lg" <?= !$elections || !$hasProfileCasteCategory || !$nominationOtpVerified ? 'disabled' : '' ?>>Submit Nomination</button>
+        <div id="nomination_submit_status" class="form-text" role="status" aria-live="polite"></div>
     </div>
 </form>
 <script>
@@ -811,10 +981,67 @@ const partyPositionError = document.getElementById('party_position_error');
 const electionAreaMessage = document.getElementById('election_area_message');
 const nominationSubmit = document.getElementById('nomination_submit');
 const nominationForm = document.querySelector('form[enctype="multipart/form-data"]');
+const nominationEmailInput = document.getElementById('candidate_email');
+const nominationAadhaarInput = document.getElementById('candidate_aadhaar_ref');
+const nominationOtpInput = document.getElementById('nomination_otp');
+const nominationOtpEntry = document.getElementById('nomination_otp_entry');
+const nominationOtpMessage = document.getElementById('nomination_otp_message');
+const sendNominationOtpButton = document.getElementById('send_nomination_otp');
+const verifyNominationOtpButton = document.getElementById('verify_nomination_otp');
 const forcedNominationType = <?= json_encode($forcedNominationType, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-const nominationInitiallyDisabled = <?= json_encode(!$elections || !$hasProfileCasteCategory) ?>;
+const hasOpenElections = <?= json_encode((bool) $elections) ?>;
+const hasProfileCasteCategory = <?= json_encode($hasProfileCasteCategory) ?>;
+let nominationOtpVerified = <?= json_encode($nominationOtpVerified) ?>;
+let nominationOtpSent = false;
 let electionAreaState = '';
 let electionAreaCheckId = 0;
+const nominationOtpEndpoint = (document.body.dataset.appBase || '') + '/api/nomination_email_otp.php';
+
+function updateNominationSubmitState() {
+    let disabledReason = '';
+    if (!hasOpenElections) {
+        disabledReason = 'There are no elections currently accepting nominations.';
+    } else if (!hasProfileCasteCategory) {
+        disabledReason = 'Set your caste category on your candidate dashboard before submitting.';
+    } else if (!nominationOtpVerified) {
+        disabledReason = 'Verify the email OTP before submitting.';
+    } else if (electionAreaState === 'checking') {
+        disabledReason = 'Wait while election availability is checked.';
+    } else if (electionAreaState === 'unavailable') {
+        disabledReason = 'The selected election is not available for this area.';
+    }
+
+    nominationSubmit.disabled = disabledReason !== '';
+    document.getElementById('nomination_submit_status').textContent = disabledReason
+        || 'Submit is enabled. Complete any remaining required fields before submitting.';
+}
+
+function showNominationOtpMessage(message, isError) {
+    nominationOtpMessage.textContent = message;
+    nominationOtpMessage.className = 'form-text mt-2' + (isError ? ' text-danger' : ' text-success');
+}
+
+function requestNominationOtp(action, otp) {
+    const csrfInput = nominationForm.querySelector('input[name="csrf"]');
+    const body = new FormData();
+    body.append('csrf', csrfInput ? csrfInput.value : '');
+    body.append('action', action);
+    body.append('email', nominationEmailInput.value.trim());
+    body.append('aadhaar_ref', nominationAadhaarInput.value.trim());
+    if (otp) body.append('otp', otp);
+
+    return fetch(nominationOtpEndpoint, {
+        method: 'POST',
+        body: body,
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json' }
+    }).then(function (response) {
+        return response.json().then(function (result) {
+            if (!response.ok) throw new Error(result.message || 'Email verification could not be completed.');
+            return result;
+        });
+    });
+}
 
 function checkElectionAreaAvailability() {
     const electionId = electionSelect ? electionSelect.value : '';
@@ -828,14 +1055,14 @@ function checkElectionAreaAvailability() {
         electionAreaState = '';
         electionAreaMessage.className = 'alert d-none mb-0';
         electionAreaMessage.textContent = '';
-        nominationSubmit.disabled = nominationInitiallyDisabled;
+        updateNominationSubmitState();
         return Promise.resolve(false);
     }
 
     electionAreaState = 'checking';
     electionAreaMessage.className = 'alert alert-info mb-0';
     electionAreaMessage.textContent = 'Checking election availability for the selected area...';
-    nominationSubmit.disabled = true;
+    updateNominationSubmitState();
 
     const appBase = document.body.dataset.appBase || '';
     const query = new URLSearchParams({
@@ -857,7 +1084,7 @@ function checkElectionAreaAvailability() {
             electionAreaState = result.available ? 'available' : 'unavailable';
             electionAreaMessage.className = 'alert ' + (result.available ? 'alert-success' : 'alert-danger') + ' mb-0';
             electionAreaMessage.textContent = result.message;
-            nominationSubmit.disabled = nominationInitiallyDisabled || !result.available;
+            updateNominationSubmitState();
             return result.available;
         })
         .catch(function () {
@@ -865,7 +1092,7 @@ function checkElectionAreaAvailability() {
             electionAreaState = 'unavailable';
             electionAreaMessage.className = 'alert alert-danger mb-0';
             electionAreaMessage.textContent = 'Election availability could not be checked. Please try again.';
-            nominationSubmit.disabled = true;
+            updateNominationSubmitState();
             return false;
         });
 }
@@ -909,9 +1136,68 @@ if (mandalSelect) {
 if (areaSelect) {
     areaSelect.addEventListener('change', checkElectionAreaAvailability);
 }
+sendNominationOtpButton.addEventListener('click', function () {
+    nominationOtpVerified = false;
+    nominationOtpSent = false;
+    nominationOtpEntry.hidden = true;
+    nominationOtpInput.value = '';
+    updateNominationSubmitState();
+    sendNominationOtpButton.disabled = true;
+    showNominationOtpMessage('Sending OTP to the email registered for this Aadhaar/reference number...', false);
+    requestNominationOtp('send')
+        .then(function (result) {
+            nominationOtpSent = true;
+            nominationOtpEntry.hidden = false;
+            showNominationOtpMessage(result.message, false);
+            nominationOtpInput.focus();
+        })
+        .catch(function (error) {
+            showNominationOtpMessage(error.message, true);
+        })
+        .finally(function () {
+            sendNominationOtpButton.disabled = false;
+        });
+});
+verifyNominationOtpButton.addEventListener('click', function () {
+    if (!nominationOtpSent) return;
+    verifyNominationOtpButton.disabled = true;
+    requestNominationOtp('verify', nominationOtpInput.value.trim())
+        .then(function (result) {
+            nominationOtpVerified = true;
+            nominationOtpSent = false;
+            nominationOtpEntry.hidden = true;
+            sendNominationOtpButton.hidden = true;
+            showNominationOtpMessage(result.message, false);
+            updateNominationSubmitState();
+        })
+        .catch(function (error) {
+            showNominationOtpMessage(error.message, true);
+        })
+        .finally(function () {
+            verifyNominationOtpButton.disabled = false;
+        });
+});
+function invalidateNominationOtp() {
+    if (!nominationOtpVerified && !nominationOtpSent) return;
+    nominationOtpVerified = false;
+    nominationOtpSent = false;
+    nominationOtpInput.value = '';
+    nominationOtpEntry.hidden = true;
+    sendNominationOtpButton.hidden = false;
+    showNominationOtpMessage('The Aadhaar/reference number or email changed. Send and verify a new OTP.', true);
+    updateNominationSubmitState();
+}
+nominationEmailInput.addEventListener('input', invalidateNominationOtp);
+nominationAadhaarInput.addEventListener('input', invalidateNominationOtp);
 if (nominationForm) {
     nominationForm.addEventListener('submit', function (event) {
         if (event.submitter && event.submitter.value === 'save_draft') {
+            return;
+        }
+        if (!nominationOtpVerified) {
+            event.preventDefault();
+            showNominationOtpMessage('Verify the email OTP before submitting your nomination.', true);
+            sendNominationOtpButton.scrollIntoView({ behavior: 'smooth', block: 'center' });
             return;
         }
         if (updateNominationTypeForPosition()) {
@@ -927,5 +1213,10 @@ if (nominationForm) {
     });
 }
 updateNominationTypeForPosition();
+if (electionSelect.value && districtSelect.value && mandalSelect.value) {
+    checkElectionAreaAvailability();
+} else {
+    updateNominationSubmitState();
+}
 </script>
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>

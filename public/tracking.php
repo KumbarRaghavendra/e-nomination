@@ -3,6 +3,108 @@ session_start();
 require_once __DIR__ . '/../includes/functions.php';
 requireLogin();
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'withdraw_nomination') {
+    try {
+        verifyCsrf();
+        $nominationId = (int) ($_POST['nomination_id'] ?? 0);
+        if ($nominationId <= 0) {
+            throw new RuntimeException('Select a valid nomination to withdraw.');
+        }
+
+        $pdo = db();
+        $pdo->beginTransaction();
+        try {
+            $nominationQuery = $pdo->prepare(
+                'SELECT n.id, n.status, n.election_id, n.position_id, pos.code,
+                        CASE
+                            WHEN pos.code IN (\'ZPTC\', \'MPTC\') THEN n.constituency_id
+                            WHEN pos.code = \'GRAM_SARPANCH\' THEN n.gram_panchayat_id
+                            WHEN pos.code = \'WARD_MEMBER\' THEN n.ward_id
+                            ELSE NULL
+                        END AS area_id
+                 FROM nominations n
+                 JOIN positions pos ON pos.id = n.position_id
+                 WHERE n.id = :nomination_id AND n.user_id = :user_id
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $nominationQuery->execute([
+                'nomination_id' => $nominationId,
+                'user_id' => (int) currentUser()['id'],
+            ]);
+            $nomination = $nominationQuery->fetch();
+            if (!$nomination) {
+                throw new RuntimeException('This nomination is not available to your account.');
+            }
+            if (in_array($nomination['status'], ['DRAFT', 'WITHDRAWN', 'REJECTED', 'NOT_SELECTED'], true)) {
+                throw new RuntimeException('This nomination cannot be withdrawn in its current status.');
+            }
+            if ($nomination['area_id'] === null) {
+                throw new RuntimeException('The contest area for this nomination could not be determined.');
+            }
+
+            $deadlineQuery = $pdo->prepare(
+                'SELECT COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) AS withdrawal_deadline,
+                        COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) > NOW() AS withdrawal_open
+                 FROM elections e
+                 LEFT JOIN election_area_deadlines area_deadline
+                   ON area_deadline.election_id = e.id
+                  AND area_deadline.position_id = :position_id
+                  AND area_deadline.area_id = :area_id
+                 WHERE e.id = :election_id
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $deadlineQuery->execute([
+                'position_id' => (int) $nomination['position_id'],
+                'area_id' => (int) $nomination['area_id'],
+                'election_id' => (int) $nomination['election_id'],
+            ]);
+            $deadline = $deadlineQuery->fetch();
+            if (!$deadline || (int) $deadline['withdrawal_open'] !== 1) {
+                throw new RuntimeException('The withdrawal deadline has passed or is not set for this election area.');
+            }
+
+            $withdraw = $pdo->prepare(
+                "UPDATE nominations
+                 SET status = 'WITHDRAWN', reason = 'Withdrawn by candidate.', updated_at = NOW()
+                 WHERE id = :nomination_id AND user_id = :user_id AND status = :previous_status"
+            );
+            $withdraw->execute([
+                'nomination_id' => $nominationId,
+                'user_id' => (int) currentUser()['id'],
+                'previous_status' => (string) $nomination['status'],
+            ]);
+            if ($withdraw->rowCount() !== 1) {
+                throw new RuntimeException('This nomination was already updated.');
+            }
+            addStatusHistory(
+                $nominationId,
+                (string) $nomination['status'],
+                'WITHDRAWN',
+                (string) currentUser()['name'],
+                'Candidate withdrew the nomination.'
+            );
+            $pdo->commit();
+            setFlash('Your nomination has been withdrawn.', 'success');
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    } catch (PDOException $e) {
+        error_log('Candidate nomination withdrawal failed: ' . $e->getMessage());
+        setFlash('The nomination could not be withdrawn. Please try again.', 'danger');
+    } catch (RuntimeException $e) {
+        setFlash($e->getMessage(), 'danger');
+    } catch (Throwable $e) {
+        error_log('Unexpected candidate nomination withdrawal failure: ' . $e->getMessage());
+        setFlash('The nomination could not be withdrawn. Please try again.', 'danger');
+    }
+    redirect('/public/tracking.php');
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         verifyCsrf();
@@ -109,6 +211,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $stmt = db()->prepare(
     'SELECT n.*, e.election_name, pos.name AS position_name,
+            COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) AS effective_withdrawal_deadline,
+            COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) > NOW() AS withdrawal_open,
             COALESCE(NULLIF(assigned_symbol.symbol_name, \'\'), NULLIF(party.symbol_name, \'\')) AS assigned_symbol_name,
             pr.status AS police_review_status, pr.review_notes AS police_review_notes,
             ps.station_name, d.district_name, m.mandal_name,
@@ -116,6 +220,15 @@ $stmt = db()->prepare(
      FROM nominations n
      JOIN elections e ON e.id = n.election_id
      JOIN positions pos ON pos.id = n.position_id
+     LEFT JOIN election_area_deadlines area_deadline
+       ON area_deadline.election_id = e.id
+      AND area_deadline.position_id = n.position_id
+      AND area_deadline.area_id = CASE
+          WHEN pos.code IN (\'ZPTC\', \'MPTC\') THEN n.constituency_id
+          WHEN pos.code = \'GRAM_SARPANCH\' THEN n.gram_panchayat_id
+          WHEN pos.code = \'WARD_MEMBER\' THEN n.ward_id
+          ELSE NULL
+      END
      JOIN districts d ON d.id = n.district_id
      JOIN mandals m ON m.id = n.mandal_id
      LEFT JOIN parties party ON party.id = n.party_id
@@ -156,6 +269,7 @@ require_once __DIR__ . '/../includes/header.php';
                     <th>Election</th>
                     <th>Position</th>
                     <th>Status</th>
+                    <th>Withdrawal</th>
                     <th>B-Form</th>
                     <th>No Objection Certificate request</th>
                     <th>Symbol</th>
@@ -172,6 +286,23 @@ require_once __DIR__ . '/../includes/header.php';
                         <td><?= htmlspecialchars($item['election_name'] ?? '') ?></td>
                         <td><?= htmlspecialchars($item['position_name'] ?? '') ?></td>
                         <td><?= statusBadge($item['status']) ?></td>
+                        <td>
+                            <?php if (!empty($item['effective_withdrawal_deadline'])): ?>
+                                <span class="d-block small"><?= htmlspecialchars($item['effective_withdrawal_deadline']) ?></span>
+                                <?php if ((int) $item['withdrawal_open'] === 1 && !in_array($item['status'], ['WITHDRAWN', 'REJECTED', 'NOT_SELECTED'], true)): ?>
+                                    <form method="post" class="mt-2" onsubmit="return confirm('Withdraw this nomination? This action cannot be undone.');">
+                                        <?= csrfField(); ?>
+                                        <input type="hidden" name="action" value="withdraw_nomination">
+                                        <input type="hidden" name="nomination_id" value="<?= (int) $item['id'] ?>">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger">Withdraw nomination</button>
+                                    </form>
+                                <?php else: ?>
+                                    <span class="small text-muted"><?= $item['status'] === 'WITHDRAWN' ? 'Withdrawn' : 'Withdrawal closed' ?></span>
+                                <?php endif; ?>
+                            <?php else: ?>
+                                <span class="small text-muted">No deadline set</span>
+                            <?php endif; ?>
+                        </td>
                         <td>
                             <?php if (!empty($item['b_form_number'])): ?>
                                 <strong><?= htmlspecialchars($item['b_form_number']) ?></strong>
@@ -201,7 +332,7 @@ require_once __DIR__ . '/../includes/header.php';
                                     <span class="d-block small"><?= htmlspecialchars($item['police_review_notes']) ?></span>
                                 <?php endif; ?>
                             <?php else: ?>
-                                <span class="text-muted">No request record</span>
+                                <span class="text-muted">Not forwarded to police at this stage</span>
                             <?php endif; ?>
                         </td>
                         <td><?= htmlspecialchars($item['assigned_symbol_name'] ?? 'Not allocated') ?></td>

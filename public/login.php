@@ -14,13 +14,13 @@ if (currentUser()) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         verifyCsrf();
-        $email = strtolower(trim($_POST['email'] ?? ''));
+        $email = trim($_POST['email'] ?? '');
         $password = $_POST['password'] ?? '';
         if ($email === '' || $password === '') {
             throw new RuntimeException('Email and password are required.');
         }
 
-        $stmt = db()->prepare('SELECT * FROM users WHERE email = :email LIMIT 1');
+        $stmt = db()->prepare('SELECT * FROM users WHERE BINARY email = BINARY :email LIMIT 1');
         $stmt->execute(['email' => $email]);
         $user = $stmt->fetch();
         if (!$user || !password_verify($password, $user['password_hash'])) {

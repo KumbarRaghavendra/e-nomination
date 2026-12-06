@@ -7,11 +7,17 @@ $partyAdmin = currentPartyAdmin();
 $partyId = (int) $partyAdmin['party_id'];
 $districtId = (int) $partyAdmin['district_id'];
 $selectedDistrictId = filter_var($_GET['district_id'] ?? $districtId, FILTER_VALIDATE_INT);
-if ($selectedDistrictId !== false && (int) $selectedDistrictId !== $districtId) {
-    $selectedDistrictId = $districtId;
-}
+$selectedDistrictId = $selectedDistrictId === false || (int) $selectedDistrictId !== $districtId
+    ? $districtId
+    : (int) $selectedDistrictId;
 $selectedMandalId = filter_var($_GET['mandal_id'] ?? null, FILTER_VALIDATE_INT);
+if ($selectedMandalId === false || $selectedMandalId < 1) {
+    $selectedMandalId = null;
+}
 $selectedPositionId = filter_var($_GET['position_id'] ?? null, FILTER_VALIDATE_INT);
+if ($selectedPositionId === false || $selectedPositionId < 1) {
+    $selectedPositionId = null;
+}
 $districts = [];
 $mandals = [];
 $positions = fetchPositions();
@@ -19,7 +25,6 @@ $items = [];
 $selectedDistrict = null;
 $selectedMandal = null;
 $selectedPosition = null;
-$selectionReady = false;
 
 $districtStmt = db()->prepare(
     'SELECT id, district_name FROM districts WHERE id = :district_id'
@@ -61,34 +66,43 @@ foreach ($positions as $position) {
     }
 }
 
-if ($selectedDistrict && $selectedMandal && $selectedPosition) {
-    $requestStmt = db()->prepare(
-        'SELECT n.*, e.election_name, e.election_year, p.name AS position_name
+if ($selectedDistrict) {
+    $requestSql = 'SELECT n.*, e.election_name, e.election_year, p.name AS position_name, m.mandal_name,
+                          COALESCE(zc.name, mc.name) AS constituency_name
          FROM nominations n
          JOIN elections e ON e.id = n.election_id
          JOIN positions p ON p.id = n.position_id
+         LEFT JOIN mandals m ON m.id = n.mandal_id
+         LEFT JOIN zptc_constituencies zc ON zc.id = n.constituency_id AND p.code = \'ZPTC\'
+         LEFT JOIN mptc_constituencies mc ON mc.id = n.constituency_id AND p.code = \'MPTC\'
          WHERE n.party_id = :party_id
            AND n.district_id = :district_id
-           AND n.mandal_id = :mandal_id
-           AND n.position_id = :position_id
-           AND n.status <> \'DRAFT\'
-         ORDER BY n.created_at DESC'
-    );
-    $requestStmt->execute([
+           AND n.status IN (\'WAITING_FOR_PARTY_SELECTION\', \'PARTY_SELECTED\', \'WAITING_FOR_B_FORM\', \'PUBLISHED\', \'NOT_SELECTED\')';
+    $requestParams = [
         'party_id' => $partyId,
         'district_id' => $selectedDistrictId,
-        'mandal_id' => $selectedMandalId,
-        'position_id' => $selectedPositionId,
-    ]);
+    ];
+
+    if ($selectedMandalId !== null) {
+        $requestSql .= ' AND n.mandal_id = :mandal_id';
+        $requestParams['mandal_id'] = $selectedMandalId;
+    }
+    if ($selectedPositionId !== null) {
+        $requestSql .= ' AND n.position_id = :position_id';
+        $requestParams['position_id'] = $selectedPositionId;
+    }
+
+    $requestSql .= ' ORDER BY n.created_at DESC';
+    $requestStmt = db()->prepare($requestSql);
+    $requestStmt->execute($requestParams);
     $items = $requestStmt->fetchAll();
-    $selectionReady = true;
 }
 
 require_once __DIR__ . '/../includes/header.php';
 ?>
 <div class="page-header">
     <h2>Nomination Requests</h2>
-    <p class="mb-0 text-muted">Filter requests by district, mandal, and position type for <?= htmlspecialchars($partyAdmin['party_name']) ?>.</p>
+    <p class="mb-0 text-muted">Requests for <?= htmlspecialchars($partyAdmin['district_name']) ?> and <?= htmlspecialchars($partyAdmin['party_name']) ?>. Narrow the list by mandal or position type if needed.</p>
 </div>
 <?php displayFlash(); ?>
 
@@ -105,8 +119,8 @@ require_once __DIR__ . '/../includes/header.php';
         </div>
         <div class="col-md-3">
             <label for="mandal_id" class="form-label">2. Mandal</label>
-            <select id="mandal_id" name="mandal_id" class="form-select" required <?= $selectedDistrict ? '' : 'disabled' ?>>
-                <option value="">Select mandal</option>
+            <select id="mandal_id" name="mandal_id" class="form-select" <?= $selectedDistrict ? '' : 'disabled' ?>>
+                <option value="">All mandals</option>
                 <?php foreach ($mandals as $mandal): ?>
                     <option value="<?= (int) $mandal['id'] ?>" <?= $selectedMandalId === (int) $mandal['id'] ? 'selected' : '' ?>><?= htmlspecialchars($mandal['mandal_name']) ?></option>
                 <?php endforeach; ?>
@@ -114,9 +128,9 @@ require_once __DIR__ . '/../includes/header.php';
         </div>
         <div class="col-md-3">
             <label for="position_id" class="form-label">3. Position type</label>
-            <select id="position_id" name="position_id" class="form-select" required>
-                <option value="">Select position</option>
-                <?php foreach (fetchPositions() as $position): ?>
+            <select id="position_id" name="position_id" class="form-select">
+                <option value="">All position types</option>
+                <?php foreach ($positions as $position): ?>
                     <option value="<?= (int) $position['id'] ?>" <?= $selectedPositionId === (int) $position['id'] ? 'selected' : '' ?>><?= htmlspecialchars($position['name']) ?></option>
                 <?php endforeach; ?>
             </select>
@@ -144,7 +158,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function loadMandals(selectedValue) {
-        setOptions(mandal, 'Select mandal', [], '');
+        setOptions(mandal, 'All mandals', [], '');
         if (!district.value) return Promise.resolve();
 
         return fetch(`${appBase}/api/area_options.php?type=mandals&district_id=${encodeURIComponent(district.value)}`)
@@ -153,13 +167,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 return response.json();
             })
             .then(function (options) {
-                setOptions(mandal, 'Select mandal', options, selectedValue);
+                setOptions(mandal, 'All mandals', options, selectedValue);
             });
     }
 
     district.addEventListener('change', function () {
         loadMandals('').catch(function () {
-            setOptions(mandal, 'Select mandal', [], '');
+            setOptions(mandal, 'All mandals', [], '');
         });
     });
 
@@ -171,19 +185,19 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 </script>
 
-<?php if ($selectionReady): ?>
+<?php if ($selectedDistrict): ?>
     <h3 class="h5 mb-3">
         <?= htmlspecialchars($selectedDistrict['district_name']) ?>
-        / <?= htmlspecialchars($selectedMandal['mandal_name']) ?>
-        / <?= htmlspecialchars($selectedPosition['name']) ?>
+        <?php if ($selectedMandal): ?> / <?= htmlspecialchars($selectedMandal['mandal_name']) ?><?php endif; ?>
+        <?php if ($selectedPosition): ?> / <?= htmlspecialchars($selectedPosition['name']) ?><?php endif; ?>
     </h3>
     <?php if (!$items): ?>
-        <div class="alert alert-info">No requests were found for these selections.</div>
+        <div class="alert alert-info">No requests were found for this district and filter.</div>
     <?php else: ?>
         <div class="table-responsive">
             <table class="table table-striped table-bordered align-middle">
                 <thead>
-                    <tr><th>ID</th><th>Candidate</th><th>Election</th><th>Position</th><th>Status</th><th>Reason</th><th>Action</th></tr>
+                    <tr><th>ID</th><th>Candidate</th><th>Election</th><th>Mandal</th><th>Position / constituency</th><th>Status</th><th>Reason</th><th>Action</th></tr>
                 </thead>
                 <tbody>
                     <?php foreach ($items as $item): ?>
@@ -191,7 +205,8 @@ document.addEventListener('DOMContentLoaded', function () {
                             <td>NM-<?= (int) $item['id'] ?></td>
                             <td><?= htmlspecialchars($item['candidate_name']) ?></td>
                             <td><?= htmlspecialchars($item['election_name'] . ' (' . $item['election_year'] . ')') ?></td>
-                            <td><?= htmlspecialchars($item['position_name']) ?></td>
+                            <td><?= htmlspecialchars($item['mandal_name']) ?></td>
+                            <td><?= htmlspecialchars($item['position_name'] . (!empty($item['constituency_name']) ? ' - ' . $item['constituency_name'] : '')) ?></td>
                             <td><?= statusBadge($item['status']) ?></td>
                             <td><?= htmlspecialchars($item['reason'] ?? '-') ?></td>
                             <td>

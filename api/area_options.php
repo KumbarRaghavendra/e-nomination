@@ -42,6 +42,15 @@ if (($_GET['type'] ?? '') === 'election_area') {
     $message = $available
         ? 'This election is open for the selected area.'
         : 'This election is not available in the selected district, mandal, and position area. Choose an area included in the election notification.';
+    if ($positionId > 0 && $areaId > 0) {
+        $effectiveNominationDeadline = fetchElectionDeadlineForArea($electionId, $positionId, $areaId, 'nomination');
+        if ($effectiveNominationDeadline !== null) {
+            $message .= ' Effective nomination deadline: ' . $effectiveNominationDeadline . '.';
+            if (!isElectionDeadlineOpen($effectiveNominationDeadline)) {
+                $message .= ' The nomination deadline has passed.';
+            }
+        }
+    }
     if ($reservation !== null) {
         $message .= ' This position is reserved for ' . electionReservationLabel($reservation) . '.';
     }
