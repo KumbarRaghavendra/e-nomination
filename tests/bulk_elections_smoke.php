@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/bulk_elections.php';
-use OpenSpout\Reader\Common\Creator\ReaderEntityFactory;
+use OpenSpout\Reader\XLSX\Reader as XLSXReader;
 
 function expectBulk(bool $condition, string $message): void
 {
@@ -32,19 +32,19 @@ $temp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bulk_elections_smoke_' . bin
 $template = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bulk_elections_template_' . bin2hex(random_bytes(6)) . '.xlsx';
 try {
     writeBulkElectionTemplate($template, $headers, ['GENERAL' => 'General', 'SC' => 'SC', 'GENERAL_WOMEN' => 'General Women']);
-    $reader = ReaderEntityFactory::createXLSXReader();
+    $reader = new XLSXReader();
     $reader->open($template);
     try {
         $sheets = $reader->getSheetIterator();
         $sheets->rewind();
         $sheet = $sheets->current();
         foreach ($sheet->getRowIterator() as $templateHeader) break;
-        $templateHeaders = array_map(static fn($cell) => (string) $cell->getValue(), $templateHeader->getCells());
+        $templateHeaders = array_map(static fn($value) => (string) $value, $templateHeader->toArray());
         expectBulk($templateHeaders === $headers, 'Generated template must use the expected election field order.');
     } finally {
         $reader->close();
     }
-    unset($reader, $sheet, $templateHeader);
+    unset($reader, $sheet, $sheets, $templateHeader);
     gc_collect_cycles();
 
     writeBulkElectionWorkbook($temp, $headers, []);
