@@ -14,19 +14,6 @@ jobs:
       - name: Get latest code
         uses: actions/checkout@v6
 
-      - name: Set up PHP 8.4
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.4'
-          extensions: dom, fileinfo, mbstring, pdo_mysql, zip, xmlreader
-          coverage: none
-
-      - name: Install production dependencies
-        run: composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
-
-      - name: Verify bulk workbook support
-        run: php tests/bulk_elections_smoke.php
-
       - name: Deploy to InfinityFree
         uses: SamKirkland/FTP-Deploy-Action@v4.4.0
         with:

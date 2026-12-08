@@ -19,11 +19,11 @@ The application is a demo/prototype, not a fully integrated government identity 
 
 - **Web root:** `C:\xampp\htdocs\onlineNomination`
 - **Local URL:** `http://localhost/onlineNomination/`
-- **Supported PHP runtime:** PHP 8.4; the local XAMPP runtime must use PHP 8.4 with MySQL/MariaDB through PDO MySQL.
+- **Supported PHP runtime:** PHP 8.0 or 8.1; the development environment uses PHP 8.0.30 with MySQL/MariaDB through PDO MySQL, XAMPP/Apache.
 - **Database configuration:** [config/database.php](./config/database.php)
 - **Default database name:** `online_nomination_demo`
 - The database config reads `DB_HOST`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables. Defaults are `127.0.0.1`, `online_nomination_demo`, `root`, and an empty password.
-- PHP dependencies are declared in `composer.json`; run `composer install` after cloning. OpenSpout 5.x is used for PHP 8.4 compatibility. The shared layout loads Bootstrap 5.3.3 from jsDelivr and the local CSS/JS assets.
+- PHP dependencies are declared in `composer.json`; run `composer install` after cloning. OpenSpout 3.x is used to retain PHP 8.0 compatibility. The shared layout loads Bootstrap 5.3.3 from jsDelivr and the local CSS/JS assets.
 - Database and SMTP credentials are loaded from the root `.env` file through `vlucas/phpdotenv`. Configure `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and the `SMTP_*` variables before enabling email OTP delivery for registration, password resets, and nominations. OTP email delivery is centralized in `includes/mailer.php`. `.env` is ignored by Git; `.env.example` is the safe template.
 
 For a fresh local database:

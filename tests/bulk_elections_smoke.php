@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/bulk_elections.php';
-use OpenSpout\Reader\XLSX\Reader as XLSXReader;
+use OpenSpout\Reader\Common\Creator\ReaderEntityFactory;
 
 function expectBulk(bool $condition, string $message): void
 {
@@ -32,19 +32,19 @@ $temp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bulk_elections_smoke_' . bin
 $template = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bulk_elections_template_' . bin2hex(random_bytes(6)) . '.xlsx';
 try {
     writeBulkElectionTemplate($template, $headers, ['GENERAL' => 'General', 'SC' => 'SC', 'GENERAL_WOMEN' => 'General Women']);
-    $reader = new XLSXReader();
+    $reader = ReaderEntityFactory::createXLSXReader();
     $reader->open($template);
     try {
         $sheets = $reader->getSheetIterator();
         $sheets->rewind();
         $sheet = $sheets->current();
         foreach ($sheet->getRowIterator() as $templateHeader) break;
-        $templateHeaders = array_map(static fn($value) => (string) $value, $templateHeader->toArray());
+        $templateHeaders = array_map(static fn($cell) => (string) $cell->getValue(), $templateHeader->getCells());
         expectBulk($templateHeaders === $headers, 'Generated template must use the expected election field order.');
     } finally {
         $reader->close();
     }
-    unset($reader, $sheet, $sheets, $templateHeader);
+    unset($reader, $sheet, $templateHeader);
     gc_collect_cycles();
 
     writeBulkElectionWorkbook($temp, $headers, []);
@@ -78,8 +78,10 @@ try {
 
     $legacyHeaders = $headers;
     array_splice($legacyHeaders, 2, 1);
+    $legacyHeaders = array_merge(['index'], $legacyHeaders);
     $legacyRow = $first;
     array_splice($legacyRow, 2, 1);
+    $legacyRow = array_merge(['0'], $legacyRow);
     writeBulkElectionWorkbook($temp, $legacyHeaders, [$legacyRow]);
     $legacyRows = bulkElectionNormalizeSpreadsheetRows(bulkElectionSpreadsheetRows($temp), $headers);
     expectBulk($legacyRows[0]['values'] === $headers, 'Legacy headers without position_type must normalize to the current header row.');

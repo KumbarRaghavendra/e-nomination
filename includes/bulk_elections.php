@@ -1,10 +1,8 @@
 <?php
 require_once __DIR__ . '/../vendor/autoload.php';
 
-use OpenSpout\Common\Entity\Row;
-use OpenSpout\Reader\XLSX\Options as XLSXReaderOptions;
-use OpenSpout\Reader\XLSX\Reader as XLSXReader;
-use OpenSpout\Writer\XLSX\Writer as XLSXWriter;
+use OpenSpout\Reader\Common\Creator\ReaderEntityFactory;
+use OpenSpout\Writer\Common\Creator\WriterEntityFactory;
 
 const BULK_ELECTION_MAX_BYTES = 5242880;
 const BULK_ELECTION_MAX_ROWS = 200;
@@ -37,10 +35,9 @@ function bulkElectionTempDirectory(): string
 
 function bulkElectionSpreadsheetRows(string $path): array
 {
-    $reader = new XLSXReader(new XLSXReaderOptions(
-        SHOULD_FORMAT_DATES: false,
-        SHOULD_PRESERVE_EMPTY_ROWS: true
-    ));
+    $reader = ReaderEntityFactory::createXLSXReader();
+    $reader->setShouldPreserveEmptyRows(true);
+    $reader->setShouldFormatDates(false);
     $reader->open($path);
     try {
         $sheets = $reader->getSheetIterator();
@@ -54,11 +51,11 @@ function bulkElectionSpreadsheetRows(string $path): array
         $nonEmptyRows = 0;
         foreach ($sheet->getRowIterator() as $row) {
             $physicalRow++;
-            $values = array_map(static function ($value): string {
+            $values = array_map(static function ($cell): string {
+                $value = $cell->getValue();
                 if ($value instanceof DateTimeInterface) return $value->format('Y-m-d H:i:s');
                 return trim((string) ($value ?? ''));
-            }, $row->toArray());
-            while ($values && end($values) === '') array_pop($values);
+            }, $row->getCells());
             if (!$values || count(array_filter($values, static fn($v) => $v !== '')) === 0) {
                 $rows[] = ['excel_row' => $physicalRow, 'values' => []];
                 continue;
@@ -96,22 +93,25 @@ function bulkElectionNormalizeSpreadsheetRows(array $rows, array $expectedHeader
             . implode(', ', $expectedHeaders)
             . ' (or the older format without position_type: '
             . implode(', ', $legacyHeaders)
-            . ')'
-            . '. Download a fresh Excel template and use its exact header row/order.'
+            . '). Download a fresh Excel template and use its exact header row/order.'
         );
     }
 
-    foreach ($rows as $rowIndex => &$row) {
-        if (!$row['values']) continue;
-        if ($hasIndexColumn) array_shift($row['values']);
-        if ($rowIndex > 0 && !$row['values']) continue;
-        if ($hasLegacyPositionType) {
-            if ($rowIndex === 0) $row['values'] = $expectedHeaders;
-            else array_splice($row['values'], 2, 0, ['']);
+    if ($hasIndexColumn || $hasLegacyPositionType) {
+        foreach ($rows as $rowIndex => &$row) {
+            if (!$row['values']) continue;
+            if ($hasIndexColumn) array_shift($row['values']);
+            if ($hasLegacyPositionType) {
+                if ($rowIndex === 0) {
+                    $row['values'] = $expectedHeaders;
+                } else {
+                    array_splice($row['values'], 2, 0, ['']);
+                    $row['values'] = array_pad($row['values'], count($expectedHeaders), '');
+                }
+            }
         }
-        if ($rowIndex > 0) $row['values'] = array_pad($row['values'], count($expectedHeaders), '');
+        unset($row);
     }
-    unset($row);
 
     return $rows;
 }
@@ -328,11 +328,11 @@ function insertBulkElectionRecord(array $record, array $positions, ?PDO $connect
 
 function writeBulkElectionWorkbook(string $path, array $headers, array $rows): void
 {
-    $writer = new XLSXWriter();
+    $writer = WriterEntityFactory::createWriterFromFile($path);
     $writer->openToFile($path);
     try {
-        $writer->addRow(Row::fromValues($headers));
-        foreach ($rows as $row) $writer->addRow(Row::fromValues($row));
+        $writer->addRow(WriterEntityFactory::createRowFromArray($headers));
+        foreach ($rows as $row) $writer->addRow(WriterEntityFactory::createRowFromArray($row));
     } finally {
         $writer->close();
     }
@@ -340,24 +340,24 @@ function writeBulkElectionWorkbook(string $path, array $headers, array $rows): v
 
 function writeBulkElectionTemplate(string $path, array $headers, array $reservationOptions): void
 {
-    $writer = new XLSXWriter();
+    $writer = WriterEntityFactory::createWriterFromFile($path);
     $writer->openToFile($path);
     try {
         $writer->getCurrentSheet()->setName('Elections');
-        $writer->addRow(Row::fromValues($headers));
+        $writer->addRow(WriterEntityFactory::createRowFromArray($headers));
         $instructions = $writer->addNewSheetAndMakeItCurrent();
         $instructions->setName('Instructions');
-        $writer->addRow(Row::fromValues(['Column', 'How to fill it']));
-        $writer->addRow(Row::fromValues(['election_name', 'Required. Up to 120 characters.']));
-        $writer->addRow(Row::fromValues(['election_year', 'Required. Whole number from 1900 to 2200.']));
-        $writer->addRow(Row::fromValues(['position_type', 'Optional. Enter ZPTC, MPTC, GRAM_SARPANCH, or WARD_MEMBER to scope this release to one position type. Leave blank for all position types.']));
-        $writer->addRow(Row::fromValues(['nomination_deadline', 'Required. Text must use YYYY-MM-DD HH:MM:SS; Excel date-formatted cells are normalized to this format. Deadline must be in the future.']));
-        $writer->addRow(Row::fromValues(['target_district / target_mandal / target_village', 'Optional. Use exact names from the application. A mandal requires its district; a village requires its district and mandal.']));
-        $writer->addRow(Row::fromValues(['position_reservations', 'Optional. Use POSITION_CODE=CATEGORY pairs separated by semicolons, for example POSITION_CODE=SC; POSITION_CODE=GENERAL_WOMEN.']));
-        $writer->addRow(Row::fromValues(['mptc_reservations', 'Optional. Requires a target mandal. Use Seat name=Category pairs separated by semicolons, for example Seat name=SC; Seat name=OBC.']));
-        $writer->addRow(Row::fromValues(['notification_message', 'Optional. Up to 1000 characters.']));
-        $writer->addRow(Row::fromValues(['Reservation categories', implode(', ', array_keys($reservationOptions))]));
-        $writer->addRow(Row::fromValues(['Important', 'Keep the Elections sheet header names and order unchanged. Leave optional values blank when not used.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['Column', 'How to fill it']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['election_name', 'Required. Up to 120 characters.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['election_year', 'Required. Whole number from 1900 to 2200.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['position_type', 'Optional. Enter ZPTC, MPTC, GRAM_SARPANCH, or WARD_MEMBER to scope this release to one position type. Leave blank for all position types.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['nomination_deadline', 'Required. Text must use YYYY-MM-DD HH:MM:SS; Excel date-formatted cells are normalized to this format. Deadline must be in the future.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['target_district / target_mandal / target_village', 'Optional. Use exact names from the application. A mandal requires its district; a village requires its district and mandal.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['position_reservations', 'Optional. Use POSITION_CODE=CATEGORY pairs separated by semicolons, for example POSITION_CODE=SC; POSITION_CODE=GENERAL_WOMEN.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['mptc_reservations', 'Optional. Requires a target mandal. Use Seat name=Category pairs separated by semicolons, for example Seat name=SC; Seat name=OBC.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['notification_message', 'Optional. Up to 1000 characters.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['Reservation categories', implode(', ', array_keys($reservationOptions))]));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['Important', 'Keep the Elections sheet header names and order unchanged. Leave optional values blank when not used.']));
     } finally {
         $writer->close();
     }
