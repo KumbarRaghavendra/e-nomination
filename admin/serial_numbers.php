@@ -96,26 +96,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('/admin/serial_numbers.php');
         }
 
+        $serialScopeSql = "CASE WHEN p.code = 'MPTC' AND n.constituency_id IS NOT NULL
+                           THEN CONCAT('constituency:', n.constituency_id)
+                           ELSE CONCAT('village:', LOWER(TRIM(n.native_village))) END";
         $maximumsQuery = $pdo->prepare(
-            'SELECT position_id, LOWER(TRIM(native_village)) AS village_key, MAX(serial_number) AS max_serial
-             FROM nominations
-             WHERE election_id = :election_id AND serial_number IS NOT NULL
-             GROUP BY position_id, LOWER(TRIM(native_village))'
+            "SELECT n.position_id, {$serialScopeSql} AS serial_scope, MAX(n.serial_number) AS max_serial
+             FROM nominations n
+             JOIN positions p ON p.id = n.position_id
+             WHERE n.election_id = :election_id AND n.serial_number IS NOT NULL
+             GROUP BY n.position_id, serial_scope"
         );
         $maximumsQuery->execute(['election_id' => $selectedElectionId]);
         $groupMaximums = [];
         foreach ($maximumsQuery->fetchAll() as $maximum) {
-            $groupKey = $maximum['position_id'] . ':' . $maximum['village_key'];
+            $groupKey = $maximum['position_id'] . ':' . $maximum['serial_scope'];
             $groupMaximums[$groupKey] = (int) $maximum['max_serial'];
         }
 
         $pendingQuery = $pdo->prepare(
-            "SELECT id, position_id, native_village, LOWER(TRIM(native_village)) AS village_key
-             FROM nominations
-             WHERE election_id = :election_id
-               AND status IN ('APPROVED', 'PUBLISHED')
-               AND serial_number IS NULL
-             ORDER BY native_village ASC, candidate_name ASC, id ASC
+            "SELECT n.id, n.position_id, n.native_village, {$serialScopeSql} AS serial_scope
+             FROM nominations n
+             JOIN positions p ON p.id = n.position_id
+             WHERE n.election_id = :election_id
+               AND n.status IN ('APPROVED', 'PUBLISHED')
+               AND n.serial_number IS NULL
+             ORDER BY n.native_village ASC, n.candidate_name ASC, n.id ASC
              FOR UPDATE"
         );
         $pendingQuery->execute(['election_id' => $selectedElectionId]);
@@ -126,7 +131,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
              WHERE id = :id AND serial_number IS NULL'
         );
         foreach ($pendingNominations as $nomination) {
-            $groupKey = $nomination['position_id'] . ':' . $nomination['village_key'];
+            $groupKey = $nomination['position_id'] . ':' . $nomination['serial_scope'];
             $groupMaximums[$groupKey] = ($groupMaximums[$groupKey] ?? 0) + 1;
             $updateSerial->execute([
                 'serial_number' => $groupMaximums[$groupKey],
@@ -162,7 +167,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $items = [];
 if ($selectionReady) {
     $itemsQuery = $pdo->prepare(
-        "SELECT n.id, n.candidate_name, n.native_village, n.serial_number,
+        "SELECT n.id, n.candidate_name, n.native_village, n.serial_number, mc.name AS constituency_name,
                 COALESCE(NULLIF(s.symbol_name, ''), NULLIF(pa.symbol_name, ''), 'Not assigned') AS symbol_name,
                 e.election_name, e.election_year, d.district_name, m.mandal_name,
                 p.name AS position_name
@@ -171,6 +176,7 @@ if ($selectionReady) {
          JOIN positions p ON p.id = n.position_id
          JOIN districts d ON d.id = n.district_id
          JOIN mandals m ON m.id = n.mandal_id
+         LEFT JOIN mptc_constituencies mc ON mc.id = n.constituency_id AND p.code = 'MPTC'
          LEFT JOIN assigned_symbols a ON a.nomination_id = n.id
          LEFT JOIN independent_symbols s ON s.id = a.symbol_id
          LEFT JOIN parties pa ON pa.id = n.party_id
@@ -197,7 +203,7 @@ require_once __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h2>Serial numbers by area</h2>
-        <p class="mb-0 text-muted">Filter nominations by district, mandal, village, and position. Serial numbers are separate for each position in each village.</p>
+        <p class="mb-0 text-muted">MPTC serial numbers are separate for each constituency. Other positions are numbered separately in each village.</p>
     </div>
 </div>
 <?php displayFlash(); ?>
@@ -277,12 +283,13 @@ require_once __DIR__ . '/../includes/header.php';
         <div class="table-responsive">
             <table class="table table-striped table-bordered align-middle">
                 <thead>
-                    <tr><th>Village name</th><th>Serial number</th><th>Candidate name</th><th>Position</th><th>Symbol</th></tr>
+                    <tr><th>Village name</th><th>Constituency</th><th>Serial number</th><th>Candidate name</th><th>Position</th><th>Symbol</th></tr>
                 </thead>
                 <tbody>
                     <?php foreach ($items as $item): ?>
                         <tr>
                             <td><?= htmlspecialchars($item['native_village']) ?></td>
+                            <td><?= $item['constituency_name'] ? htmlspecialchars($item['constituency_name']) : '&mdash;' ?></td>
                             <td><?= $item['serial_number'] === null ? '<span class="text-muted">Not released</span>' : (int) $item['serial_number'] ?></td>
                             <td><?= htmlspecialchars($item['candidate_name']) ?></td>
                             <td><?= htmlspecialchars($item['position_name']) ?></td>

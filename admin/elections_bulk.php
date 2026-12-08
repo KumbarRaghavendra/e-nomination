@@ -4,7 +4,7 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bulk_elections.php';
 requireAdminLogin();
 
-function bulkJson(array $data, int $status = 200): never
+function bulkJson(array $data, int $status = 200): void
 {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
@@ -30,7 +30,7 @@ function bulkBatch(string $id): array
     return $batch;
 }
 
-function bulkDownloadReport(array $batch, string $batchId): never
+function bulkDownloadReport(array $batch, string $batchId): void
 {
     $temp = bulkElectionTempDirectory() . DIRECTORY_SEPARATOR . 'report_' . bin2hex(random_bytes(8)) . '.xlsx';
     $headers = array_merge($batch['headers'], ['Validation errors', 'Release result']);
@@ -78,10 +78,7 @@ try {
         $sourceRows = bulkElectionSpreadsheetRows($file['tmp_name']);
         $positions = fetchPositions();
         $expected = bulkElectionHeaders($positions);
-        $headerValues = array_map(static fn($v) => strtolower(trim((string) $v)), $sourceRows[0]['values']);
-        while ($headerValues && end($headerValues) === '') array_pop($headerValues);
-        $headers = $headerValues;
-        if ($headers !== $expected) throw new RuntimeException('Template columns do not match. Download a fresh Excel template and use its exact header row/order.');
+        $sourceRows = bulkElectionNormalizeSpreadsheetRows($sourceRows, $expected);
         $seen = [];
         $rows = [];
         foreach (array_slice($sourceRows, 1) as $sourceRow) {
@@ -100,6 +97,9 @@ try {
                 else $seen[$key] = true;
             }
             $rows[] = ['excel_row' => $sourceRow['excel_row'], 'values' => $values, 'record' => $record, 'normalized' => $normalized, 'errors' => $errors, 'released' => false, 'result' => 'Not released'];
+        }
+        if (!$rows) {
+            throw new RuntimeException('Add at least one election row below the header before uploading the template.');
         }
         $batchId = bin2hex(random_bytes(16));
         foreach (($_SESSION['bulk_election_batches'] ?? []) as $existingId => $existingBatch) {

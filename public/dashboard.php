@@ -155,6 +155,7 @@ require_once __DIR__ . '/../includes/header.php';
                         <p class="mb-2"><?= nl2br(htmlspecialchars($notification['notification_message'])) ?></p>
                     <?php endif; ?>
                     <div class="small text-muted">
+                        Election position: <?= htmlspecialchars($notification['election_position_name']) ?><br>
                         Target areas: <?= htmlspecialchars($notification['notification_areas'] ?: 'All areas') ?><br>
                         Position reservations: <?= htmlspecialchars($notification['reservation_summary'] ?: 'None') ?><br>
                         Default nomination deadline: <?= htmlspecialchars($notification['nomination_deadline'] ?? 'Not specified') ?><br>

@@ -18,8 +18,13 @@ $selectedPositionId = filter_var($_GET['position_id'] ?? null, FILTER_VALIDATE_I
 if ($selectedPositionId === false || $selectedPositionId < 1) {
     $selectedPositionId = null;
 }
+$selectedMptcConstituencyId = filter_var($_GET['mptc_constituency_id'] ?? null, FILTER_VALIDATE_INT);
+if ($selectedMptcConstituencyId === false || $selectedMptcConstituencyId < 1) {
+    $selectedMptcConstituencyId = null;
+}
 $districts = [];
 $mandals = [];
+$mptcConstituencies = [];
 $positions = fetchPositions();
 $items = [];
 $selectedDistrict = null;
@@ -66,6 +71,35 @@ foreach ($positions as $position) {
     }
 }
 
+if ($selectedPosition && $selectedPosition['code'] === 'MPTC') {
+    $mptcConstituencySql = 'SELECT mc.id, mc.name, m.mandal_name
+                            FROM mptc_constituencies mc
+                            JOIN mandals m ON m.id = mc.mandal_id
+                            WHERE m.district_id = :district_id';
+    $mptcConstituencyParams = ['district_id' => $selectedDistrictId];
+    if ($selectedMandalId !== null) {
+        $mptcConstituencySql .= ' AND m.id = :mandal_id';
+        $mptcConstituencyParams['mandal_id'] = $selectedMandalId;
+    }
+    $mptcConstituencySql .= ' ORDER BY m.mandal_name, mc.name';
+    $mptcConstituencyStmt = db()->prepare($mptcConstituencySql);
+    $mptcConstituencyStmt->execute($mptcConstituencyParams);
+    $mptcConstituencies = $mptcConstituencyStmt->fetchAll();
+
+    $selectedMptcConstituencyExists = false;
+    foreach ($mptcConstituencies as $constituency) {
+        if ((int) $constituency['id'] === $selectedMptcConstituencyId) {
+            $selectedMptcConstituencyExists = true;
+            break;
+        }
+    }
+    if (!$selectedMptcConstituencyExists) {
+        $selectedMptcConstituencyId = null;
+    }
+} else {
+    $selectedMptcConstituencyId = null;
+}
+
 if ($selectedDistrict) {
     $requestSql = 'SELECT n.*, e.election_name, e.election_year, p.name AS position_name, m.mandal_name,
                           COALESCE(zc.name, mc.name) AS constituency_name
@@ -91,6 +125,10 @@ if ($selectedDistrict) {
         $requestSql .= ' AND n.position_id = :position_id';
         $requestParams['position_id'] = $selectedPositionId;
     }
+    if ($selectedMptcConstituencyId !== null) {
+        $requestSql .= ' AND n.constituency_id = :mptc_constituency_id';
+        $requestParams['mptc_constituency_id'] = $selectedMptcConstituencyId;
+    }
 
     $requestSql .= ' ORDER BY n.created_at DESC';
     $requestStmt = db()->prepare($requestSql);
@@ -102,7 +140,7 @@ require_once __DIR__ . '/../includes/header.php';
 ?>
 <div class="page-header">
     <h2>Nomination Requests</h2>
-    <p class="mb-0 text-muted">Requests for <?= htmlspecialchars($partyAdmin['district_name']) ?> and <?= htmlspecialchars($partyAdmin['party_name']) ?>. Narrow the list by mandal or position type if needed.</p>
+    <p class="mb-0 text-muted">Requests for <?= htmlspecialchars($partyAdmin['district_name']) ?> and <?= htmlspecialchars($partyAdmin['party_name']) ?>. Narrow the list by mandal, position type, or individual MPTC constituency.</p>
 </div>
 <?php displayFlash(); ?>
 
@@ -135,6 +173,20 @@ require_once __DIR__ . '/../includes/header.php';
                 <?php endforeach; ?>
             </select>
         </div>
+        <?php if ($selectedPosition && $selectedPosition['code'] === 'MPTC'): ?>
+            <div class="col-md-3">
+                <label for="mptc_constituency_id" class="form-label">4. MPTC constituency</label>
+                <select id="mptc_constituency_id" name="mptc_constituency_id" class="form-select">
+                    <option value="">All MPTC constituencies</option>
+                    <?php foreach ($mptcConstituencies as $constituency): ?>
+                        <?php $constituencyLabel = $selectedMandal ? $constituency['name'] : $constituency['mandal_name'] . ' / ' . $constituency['name']; ?>
+                        <option value="<?= (int) $constituency['id'] ?>" <?= $selectedMptcConstituencyId === (int) $constituency['id'] ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($constituencyLabel) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+        <?php endif; ?>
         <div class="col-12">
             <button type="submit" class="btn btn-primary">View requests</button>
         </div>

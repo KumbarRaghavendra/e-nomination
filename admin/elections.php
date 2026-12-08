@@ -7,6 +7,12 @@ deactivateExpiredElections();
 $districts = fetchDistricts();
 $mandals = fetchMandals();
 $positions = fetchPositions();
+$positionCodes = [];
+$positionNames = [];
+foreach ($positions as $position) {
+    $positionCodes[(int) $position['id']] = (string) $position['code'];
+    $positionNames[(int) $position['id']] = (string) $position['name'];
+}
 $reservationOptions = electionReservationOptions();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -14,13 +20,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         verifyCsrf();
 
-        foreach (['election_name', 'election_year', 'notification_message', 'nomination_deadline', 'withdrawal_deadline', 'target_district_id', 'target_mandal_id', 'target_village_name'] as $field) {
+        foreach (['election_name', 'election_year', 'position_id', 'notification_message', 'nomination_deadline', 'withdrawal_deadline', 'target_district_id', 'target_mandal_id', 'target_village_name'] as $field) {
             if (isset($_POST[$field]) && !is_scalar($_POST[$field])) {
                 throw new RuntimeException('Enter valid election notification details.');
             }
         }
         $electionName = trim((string) ($_POST['election_name'] ?? ''));
         $electionYear = filter_var($_POST['election_year'] ?? null, FILTER_VALIDATE_INT);
+        $positionId = filter_var($_POST['position_id'] ?? null, FILTER_VALIDATE_INT);
         $notificationMessage = trim((string) ($_POST['notification_message'] ?? ''));
         $deadlineInput = trim((string) ($_POST['nomination_deadline'] ?? ''));
         $withdrawalDeadlineInput = trim((string) ($_POST['withdrawal_deadline'] ?? ''));
@@ -36,6 +43,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($electionYear === false || $electionYear < 1900 || $electionYear > 2200) {
             throw new RuntimeException('Enter a valid election year.');
         }
+        if (
+            $positionId === false
+            || $positionId <= 0
+            || !isset($positionCodes[$positionId])
+            || !in_array($positionCodes[$positionId], ['ZPTC', 'MPTC', 'GRAM_SARPANCH', 'WARD_MEMBER'], true)
+        ) {
+            throw new RuntimeException('Select a valid election position type.');
+        }
+        $positionCode = $positionCodes[$positionId];
+        $positionName = $positionNames[$positionId];
         if (mb_strlen($notificationMessage) > 1000) {
             throw new RuntimeException('The notification message must be 1000 characters or fewer.');
         }
@@ -53,6 +70,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($targetVillageName !== '' && $targetMandalId === null) {
             throw new RuntimeException('Select a mandal before choosing a village.');
+        }
+        if ($targetVillageName !== '' && !in_array($positionCode, ['GRAM_SARPANCH', 'WARD_MEMBER'], true)) {
+            throw new RuntimeException('Village-targeted elections are only available for Gram Sarpanch and Ward Member positions.');
         }
 
         if ($targetDistrictId !== null) {
@@ -91,30 +111,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!is_array($reservationInputs)) {
             throw new RuntimeException('Select valid reservation categories.');
         }
-        $positionCodes = [];
-        foreach ($positions as $position) {
-            $positionCodes[(int) $position['id']] = (string) $position['code'];
-        }
         $reservations = [];
         foreach ($reservationInputs as $positionIdInput => $categoryInput) {
-            $positionId = filter_var((string) $positionIdInput, FILTER_VALIDATE_INT);
-            if ($positionId === false || !isset($positionCodes[$positionId]) || !is_scalar($categoryInput)) {
+            $reservationPositionId = filter_var((string) $positionIdInput, FILTER_VALIDATE_INT);
+            if ($reservationPositionId === false || !isset($positionCodes[$reservationPositionId]) || !is_scalar($categoryInput)) {
                 throw new RuntimeException('Select valid reservation categories.');
             }
             $category = trim((string) $categoryInput);
             if ($category === '') {
                 continue;
             }
+            if ((int) $reservationPositionId !== (int) $positionId) {
+                throw new RuntimeException('Reservations must match the released election position type.');
+            }
             if (!isset($reservationOptions[$category])) {
                 throw new RuntimeException('Select a valid reservation category.');
             }
-            if ($positionCodes[$positionId] === 'MPTC' || $positionCodes[$positionId] === 'WARD_MEMBER') {
+            if ($positionCodes[$reservationPositionId] === 'MPTC' || $positionCodes[$reservationPositionId] === 'WARD_MEMBER') {
                 continue;
             }
-            if ($targetVillageName !== '' && $positionCodes[$positionId] !== 'GRAM_SARPANCH') {
+            if ($targetVillageName !== '' && $positionCodes[$reservationPositionId] !== 'GRAM_SARPANCH') {
                 throw new RuntimeException('Village-targeted notifications can only reserve Gram Sarpanch positions.');
             }
-            $reservations[(int) $positionId] = $category;
+            $reservations[(int) $reservationPositionId] = $category;
         }
 
         $mptcReservationInputs = $_POST['mptc_reservations'] ?? [];
@@ -143,6 +162,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             if ($mptcPositionId === null) {
                 throw new RuntimeException('The MPTC Member position is not configured.');
+            }
+            if ($positionId !== $mptcPositionId) {
+                throw new RuntimeException('MPTC seat reservations require an MPTC election release.');
             }
             if ($targetMandalId === null) {
                 throw new RuntimeException('Select a target mandal before assigning MPTC seat reservations.');
@@ -198,19 +220,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->beginTransaction();
         try {
             $duplicate = $pdo->prepare(
-                'SELECT id FROM elections
-                 WHERE election_name = :election_name
-                   AND election_year = :election_year
-                   AND target_district_id <=> :target_district_id
-                   AND target_mandal_id <=> :target_mandal_id
-                   AND target_village_name <=> :target_village_name
+                'SELECT e.id FROM elections e
+                 WHERE e.election_name = :election_name
+                   AND e.election_year = :election_year
+                   AND e.target_district_id <=> :target_district_id
+                   AND e.target_mandal_id <=> :target_mandal_id
+                   AND e.target_village_name <=> :target_village_name
+                   AND (e.position_id IS NULL OR e.position_id = :position_id)
                    AND (
-                       target_district_id IS NOT NULL
-                       OR target_mandal_id IS NOT NULL
-                       OR target_village_name IS NOT NULL
+                       e.target_district_id IS NOT NULL
+                       OR e.target_mandal_id IS NOT NULL
+                       OR e.target_village_name IS NOT NULL
                        OR NOT EXISTS (
                            SELECT 1 FROM election_mandals legacy
-                           WHERE legacy.election_id = elections.id
+                           WHERE legacy.election_id = e.id
                        )
                    )
                  LIMIT 1
@@ -222,23 +245,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'target_district_id' => $targetDistrictId,
                 'target_mandal_id' => $targetMandalId,
                 'target_village_name' => $targetVillageName !== '' ? $targetVillageName : null,
+                'position_id' => $positionId,
             ]);
             if ($duplicate->fetchColumn()) {
-                throw new RuntimeException('An election with this name, year, and target area already exists.');
+                throw new RuntimeException('An election with this name, year, target area, and position type already exists.');
             }
 
             $insert = $pdo->prepare(
                 "INSERT INTO elections (
-                    election_name, election_year, target_district_id, target_mandal_id, target_village_name,
+                    election_name, election_year, position_id, target_district_id, target_mandal_id, target_village_name,
                     notification_message, nomination_deadline, withdrawal_deadline, status
                  ) VALUES (
-                    :election_name, :election_year, :target_district_id, :target_mandal_id, :target_village_name,
+                    :election_name, :election_year, :position_id, :target_district_id, :target_mandal_id, :target_village_name,
                     :notification_message, :nomination_deadline, :withdrawal_deadline, 'ACTIVE'
                  )"
             );
             $insert->execute([
                 'election_name' => $electionName,
                 'election_year' => $electionYear,
+                'position_id' => $positionId,
                 'target_district_id' => $targetDistrictId,
                 'target_mandal_id' => $targetMandalId,
                 'target_village_name' => $targetVillageName !== '' ? $targetVillageName : null,
@@ -291,7 +316,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             : ($targetMandalId !== null
                 ? 'the selected mandal'
                 : ($targetDistrictId !== null ? 'the selected district' : 'all areas'));
-        setFlash('Election notification released for ' . $scope . '.', 'success');
+        setFlash('Election notification released for ' . $positionName . ' in ' . $scope . '.', 'success');
         redirect('/admin/elections.php');
     } catch (PDOException $e) {
         if ($pdo instanceof PDO && $pdo->inTransaction()) {
@@ -348,7 +373,7 @@ require_once __DIR__ . '/../includes/header.php';
 </div>
 <div class="page-header">
     <h2>Election Notifications</h2>
-    <p class="mb-0 text-muted">Release a notification for all areas or a specific district, mandal, and village, with reservation by position.</p>
+    <p class="mb-0 text-muted">Release each election position type for all areas or a specific district, mandal, or village.</p>
 </div>
 <?php displayFlash(); ?>
 
@@ -357,8 +382,20 @@ require_once __DIR__ . '/../includes/header.php';
     <form method="post" class="row g-3">
         <?= csrfField(); ?>
         <div class="col-md-6">
-            <label for="election_name" class="form-label">Election type / name</label>
+            <label for="election_name" class="form-label">Election / release name</label>
             <input id="election_name" name="election_name" type="text" maxlength="120" class="form-control" value="<?= htmlspecialchars((string) ($_POST['election_name'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" required>
+        </div>
+        <div class="col-md-6">
+            <label for="election_position_id" class="form-label">Election position type</label>
+            <select id="election_position_id" name="position_id" class="form-select" required>
+                <option value="">Select position type</option>
+                <?php foreach ($positions as $position): ?>
+                    <?php if (!in_array($position['code'], ['ZPTC', 'MPTC', 'GRAM_SARPANCH', 'WARD_MEMBER'], true)) continue; ?>
+                    <option value="<?= (int) $position['id'] ?>" data-code="<?= htmlspecialchars($position['code'], ENT_QUOTES, 'UTF-8') ?>" <?= (string) ($_POST['position_id'] ?? '') === (string) $position['id'] ? 'selected' : '' ?>>
+                        <?= htmlspecialchars($position['name']) ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
         </div>
         <div class="col-md-3">
             <label for="election_year" class="form-label">Election year</label>
@@ -400,7 +437,7 @@ require_once __DIR__ . '/../includes/header.php';
             <div id="target_village_error" class="small text-danger" role="status" aria-live="polite"></div>
         </div>
         <div class="col-12">
-            <div class="form-text">Choose one geographic path. A village-targeted notification matches a candidate's selected Gram Sarpanch area, not their native village.</div>
+            <div class="form-text">Choose one geographic path. Village-targeted releases are available for Gram Sarpanch and Ward Member areas, based on the candidate's selected contest area, not their native village.</div>
         </div>
         <div class="col-12">
             <h4 class="h6 mb-2">Position reservations</h4>
@@ -413,7 +450,7 @@ require_once __DIR__ . '/../includes/header.php';
                     <?php if ($position['code'] === 'WARD_MEMBER'): ?>
                         <?php continue; ?>
                     <?php endif; ?>
-                    <div class="col-md-6 reservation-field" data-position-code="<?= htmlspecialchars($position['code'], ENT_QUOTES, 'UTF-8') ?>">
+                    <div class="col-md-6 reservation-field" data-position-id="<?= (int) $position['id'] ?>" data-position-code="<?= htmlspecialchars($position['code'], ENT_QUOTES, 'UTF-8') ?>">
                         <label for="reservation_<?= (int) $position['id'] ?>" class="form-label"><?= htmlspecialchars($position['name']) ?></label>
                         <select id="reservation_<?= (int) $position['id'] ?>" name="reservations[<?= (int) $position['id'] ?>]" class="form-select">
                             <option value="">No reservation</option>
@@ -448,12 +485,13 @@ require_once __DIR__ . '/../includes/header.php';
     <div class="table-responsive">
         <table class="table table-striped table-bordered align-middle">
             <thead>
-                <tr><th>Election type / name</th><th>Year</th><th>Target areas</th><th>Reservations</th><th>Nomination deadline</th><th>Withdrawal deadline</th><th>Status</th><th>Notification</th><th>Deadlines</th></tr>
+                <tr><th>Election / release name</th><th>Position type</th><th>Year</th><th>Target areas</th><th>Reservations</th><th>Nomination deadline</th><th>Withdrawal deadline</th><th>Status</th><th>Notification</th><th>Deadlines</th></tr>
             </thead>
             <tbody>
                 <?php foreach ($elections as $election): ?>
                     <tr>
                         <td><?= htmlspecialchars($election['election_name']) ?></td>
+                        <td><?= htmlspecialchars($election['election_position_name']) ?></td>
                         <td><?= (int) $election['election_year'] ?></td>
                         <td><?= htmlspecialchars($election['notification_areas']) ?></td>
                         <td><?= htmlspecialchars($election['reservation_summary'] ?: 'None') ?></td>
@@ -477,6 +515,7 @@ const targetDistrict = document.getElementById('target_district_id');
 const targetMandal = document.getElementById('target_mandal_id');
 const targetVillage = document.getElementById('target_village_name');
 const targetVillageError = document.getElementById('target_village_error');
+const electionPosition = document.getElementById('election_position_id');
 const mptcReservationsSection = document.getElementById('mptc_reservations_section');
 const mptcReservationsFields = document.getElementById('mptc_reservations_fields');
 const postedMptcReservations = <?= json_encode(
@@ -557,13 +596,24 @@ targetDistrict.addEventListener('change', function () {
 targetMandal.addEventListener('change', function () {
     resetVillageOptions('').then(function () {
         targetVillage.dispatchEvent(new Event('change'));
-        loadMptcReservations();
     });
 });
+function updateReservationFields() {
+    const villageTargeted = targetVillage.value !== '';
+    document.querySelectorAll('.reservation-field').forEach(function (field) {
+        const select = field.querySelector('select');
+        const positionMatches = field.dataset.positionId === electionPosition.value;
+        const villageMatches = !villageTargeted || field.dataset.positionCode === 'GRAM_SARPANCH';
+        select.disabled = !positionMatches || !villageMatches;
+        if (select.disabled) select.value = '';
+    });
+}
 function loadMptcReservations() {
     mptcReservationsFields.innerHTML = '';
-    mptcReservationsSection.hidden = targetMandal.value === '' || targetVillage.value !== '';
-    if (targetMandal.value === '' || targetVillage.value !== '') return;
+    const selectedOption = electionPosition.options[electionPosition.selectedIndex];
+    const isMptc = selectedOption && selectedOption.dataset.code === 'MPTC';
+    mptcReservationsSection.hidden = !isMptc || targetMandal.value === '' || targetVillage.value !== '';
+    if (!isMptc || targetMandal.value === '' || targetVillage.value !== '') return;
     const appBase = document.body.dataset.appBase || '';
     const query = new URLSearchParams({
         type: 'mptc_options',
@@ -609,13 +659,11 @@ function loadMptcReservations() {
         });
 }
 targetVillage.addEventListener('change', function () {
-    const isVillageTarget = targetVillage.value !== '';
-    document.querySelectorAll('.reservation-field').forEach(function (field) {
-        const select = field.querySelector('select');
-        const isLocalPosition = field.dataset.positionCode === 'GRAM_SARPANCH';
-        if (isVillageTarget && !isLocalPosition) select.value = '';
-        select.disabled = isVillageTarget && !isLocalPosition;
-    });
+    updateReservationFields();
+    loadMptcReservations();
+});
+electionPosition.addEventListener('change', function () {
+    updateReservationFields();
     loadMptcReservations();
 });
 updateMandals(

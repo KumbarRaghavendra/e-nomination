@@ -99,12 +99,15 @@ function adminElectionDeadlineAreaOptions(int $electionId, int $positionId): arr
     }
 
     $electionQuery = db()->prepare(
-        'SELECT target_district_id, target_mandal_id, target_village_name
+        'SELECT target_district_id, target_mandal_id, target_village_name, position_id
          FROM elections WHERE id = :election_id LIMIT 1'
     );
     $electionQuery->execute(['election_id' => $electionId]);
     $election = $electionQuery->fetch();
     if (!$election) {
+        return [];
+    }
+    if ($election['position_id'] !== null && (int) $election['position_id'] !== $positionId) {
         return [];
     }
 
@@ -310,7 +313,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     redirect('/admin/election_deadlines.php?election_id=' . $electionId);
 }
 
-$elections = db()->query(electionDisplaySelectSql('e.id, e.election_name, e.election_year, e.nomination_deadline, e.withdrawal_deadline, e.status') . ' ORDER BY e.id DESC')->fetchAll();
+$elections = db()->query(electionDisplaySelectSql('e.id, e.election_name, e.election_year, e.position_id, e.nomination_deadline, e.withdrawal_deadline, e.status') . ' ORDER BY e.id DESC')->fetchAll();
 if ($electionId <= 0 && $elections) {
     $electionId = (int) $elections[0]['id'];
 }
@@ -323,6 +326,12 @@ foreach ($elections as $election) {
 }
 
 $positions = fetchPositions();
+if ($selectedElection && $selectedElection['position_id'] !== null) {
+    $positions = array_values(array_filter(
+        $positions,
+        static fn(array $position): bool => (int) $position['id'] === (int) $selectedElection['position_id']
+    ));
+}
 $areaDeadlines = [];
 $areaDeadlineEdit = null;
 $editPositionId = (int) ($_GET['edit_position_id'] ?? 0);
@@ -371,7 +380,7 @@ require_once __DIR__ . '/../includes/header.php';
             <option value="">Select election</option>
             <?php foreach ($elections as $election): ?>
                 <option value="<?= (int) $election['id'] ?>" <?= (int) $election['id'] === $electionId ? 'selected' : '' ?>>
-                    <?= htmlspecialchars($election['election_name'] . ' (' . $election['election_year'] . ') - ' . $election['notification_areas']) ?>
+                    <?= htmlspecialchars($election['election_name'] . ' (' . $election['election_year'] . ') - ' . $election['election_position_name'] . ' - ' . $election['notification_areas']) ?>
                 </option>
             <?php endforeach; ?>
         </select>

@@ -102,4 +102,19 @@ Implementation status (2026-12-06): Template, secure `.xlsx` parsing, row valida
 - After the user confirmed the release check, deactivated only the election identified by the mixed workbook's `TEST ONLY - valid sample` name and year.
 - Verified no active row remains for that exact name/year. The election record was preserved as inactive; no other records were changed.
 
+### 2026-12-06 — PHP 8.0/8.1 runtime compatibility restored
+
+- Changed the Composer PHP constraint to `>=8.0 <8.2` and downgraded OpenSpout from 4.27 to 3.7.4, whose declared PHP support includes 8.0 and 8.1.
+- Migrated bulk workbook reading/writing and the round-trip smoke test to OpenSpout 3 APIs. Replaced PHP 8.1-only `never` return types with `void`, and rewound OpenSpout 3 sheet iterators before reading their current sheet.
+- Updated `PROJECT_GUIDE.md` to document PHP 8.0/8.1 support.
+- Verification completed on PHP 8.0.30: Composer platform requirements and manifest validation passed; affected PHP files linted; workbook round-trip smoke checks passed; Apache login POST reached the database and correctly rejected a nonexistent test account without a Composer platform error.
+- PHP 8.2+ is intentionally outside the declared Composer platform range while OpenSpout 3.7.4 is used. Reassess the dependency and platform range together when upgrading the runtime.
+
+### 2026-12-06 — Bulk Excel deadline seconds format
+
+- Updated bulk Excel deadline parsing and generated template instructions to require `YYYY-MM-DD HH:MM:SS` for text values. Excel date serials are read as date objects and normalized with seconds regardless of their displayed cell format; minute-only text values are rejected.
+- Updated the workbook round-trip and validation smoke tests to verify seconds are preserved and required.
+- Updated both tracked bulk-upload sample workbooks so their deadline values include seconds.
+- Confirmed the user-provided workbook's deadline cell is an Excel date serial displayed as `YYYY/MM/DD HH:MM`; parsing now normalizes it to `YYYY-MM-DD HH:MM:SS`.
+- Verification completed on PHP 8.0.30: workbook smoke and database-backed validation smoke passed; no election rows were left behind; changed PHP files linted successfully.
 

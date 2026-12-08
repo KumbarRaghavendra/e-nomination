@@ -534,6 +534,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                    AND (target_district_id IS NULL OR target_district_id = :target_district_id)
                    AND (target_mandal_id IS NULL OR target_mandal_id = :target_mandal_id)
                    AND (target_village_name IS NULL OR target_village_name <=> :selected_village_name)
+                   AND (elections.position_id IS NULL OR elections.position_id = :selected_position_id)
                    AND (
                        NOT EXISTS (
                            SELECT 1 FROM election_mandals scoped
@@ -558,6 +559,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'target_district_id' => $districtId,
                 'target_mandal_id' => $mandalId,
                 'selected_village_name' => $selectedContestVillageName,
+                'selected_position_id' => $positionId,
                 'legacy_mandal_id' => $mandalId,
                 'legacy_district_id' => $districtId,
             ]);
@@ -806,7 +808,7 @@ require_once __DIR__ . '/../includes/header.php';
         <select id="election_id" name="election_id" class="form-select" required>
             <option value="">Select election</option>
             <?php foreach ($elections as $e): ?>
-                <option value="<?= (int) $e['id'] ?>" <?= (string) ($formValues['election_id'] ?? '') === (string) $e['id'] ? 'selected' : '' ?>><?= htmlspecialchars($e['election_name'] . ' (' . $e['election_year'] . ') - ' . $e['notification_areas']) ?><?= !empty($e['reservation_summary']) ? ' - ' . htmlspecialchars($e['reservation_summary']) : '' ?><?= !empty($e['nomination_deadline']) ? ' - Deadline: ' . htmlspecialchars($e['nomination_deadline']) : '' ?></option>
+                <option value="<?= (int) $e['id'] ?>" data-position-id="<?= (int) ($e['position_id'] ?? 0) ?>" <?= (string) ($formValues['election_id'] ?? '') === (string) $e['id'] ? 'selected' : '' ?>><?= htmlspecialchars($e['election_name'] . ' (' . $e['election_year'] . ') - ' . $e['election_position_name'] . ' - ' . $e['notification_areas']) ?><?= !empty($e['reservation_summary']) ? ' - ' . htmlspecialchars($e['reservation_summary']) : '' ?><?= !empty($e['nomination_deadline']) ? ' - Deadline: ' . htmlspecialchars($e['nomination_deadline']) : '' ?></option>
             <?php endforeach; ?>
         </select>
     </div>
@@ -1097,6 +1099,20 @@ function checkElectionAreaAvailability() {
         });
 }
 
+function updateAllowedPositions() {
+    const selectedElectionOption = electionSelect.options[electionSelect.selectedIndex];
+    const releasedPositionId = selectedElectionOption ? selectedElectionOption.dataset.positionId : '';
+    let selectedPositionAllowed = false;
+    Array.from(positionSelect.options).forEach(function (option) {
+        if (!option.value) return;
+        const allowed = !releasedPositionId || releasedPositionId === '0' || option.value === releasedPositionId;
+        option.disabled = !allowed;
+        option.hidden = !allowed;
+        if (option.value === positionSelect.value) selectedPositionAllowed = allowed;
+    });
+    if (!selectedPositionAllowed) positionSelect.value = '';
+}
+
 function updateNominationTypeForPosition() {
     const selectedOption = positionSelect ? positionSelect.options[positionSelect.selectedIndex] : null;
     const positionCode = selectedOption ? selectedOption.dataset.code : '';
@@ -1122,7 +1138,10 @@ if (positionSelect) {
     });
 }
 if (electionSelect) {
-    electionSelect.addEventListener('change', checkElectionAreaAvailability);
+    electionSelect.addEventListener('change', function () {
+        updateAllowedPositions();
+        checkElectionAreaAvailability();
+    });
 }
 if (districtSelect) {
     districtSelect.addEventListener('change', function () {
@@ -1212,6 +1231,7 @@ if (nominationForm) {
         }
     });
 }
+updateAllowedPositions();
 updateNominationTypeForPosition();
 if (electionSelect.value && districtSelect.value && mandalSelect.value) {
     checkElectionAreaAvailability();

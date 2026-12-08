@@ -373,6 +373,10 @@ function electionDisplaySelectSql(string $select = 'e.*'): string
 {
     return "SELECT $select,
                    COALESCE(
+                       (SELECT election_position.name FROM positions election_position WHERE election_position.id = e.position_id),
+                       'All position types'
+                   ) AS election_position_name,
+                   COALESCE(
                        NULLIF(CONCAT_WS(' / ', target_district.district_name, target_mandal.mandal_name, e.target_village_name), ''),
                        legacy_areas.notification_areas,
                        'All areas'
@@ -491,6 +495,7 @@ function isElectionAreaInScope(
          WHERE e.id = :election_id
            AND (e.target_district_id IS NULL OR e.target_district_id = m.district_id)
            AND (e.target_mandal_id IS NULL OR e.target_mandal_id = m.id)
+           AND (:position_id IS NULL OR e.position_id IS NULL OR e.position_id = :election_position_id)
            AND (
                e.target_village_name IS NULL
                OR :check_village_scope = 0
@@ -508,6 +513,8 @@ function isElectionAreaInScope(
         'election_id' => $electionId,
         'district_id' => $districtId,
         'mandal_id' => $mandalId,
+        'position_id' => $positionId,
+        'election_position_id' => $positionId,
         'check_village_scope' => $checkVillageScope ? 1 : 0,
         'selected_village_name' => $selectedVillageName,
     ]);

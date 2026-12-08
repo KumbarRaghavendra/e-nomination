@@ -8,9 +8,9 @@ This is a server-rendered PHP and MySQL/MariaDB web application for local-electi
 
 - Candidate registration, login, dashboards, and nomination submission.
 - Independent and recognized-party nomination paths.
-- Election/area notifications, candidate verification, supporting documents, and nomination tracking.
-- Party-admin review and ticket selection.
-- Election-admin election setup, nomination monitoring, and village/position serial-number release.
+- Election/area notifications, candidate verification, supporting documents, nomination tracking, and serial-number release (MPTC by constituency; other positions by village).
+- Party-admin review and ticket selection, with nomination queue filters for individual MPTC constituencies.
+- Election-admin election setup, nomination monitoring, and area-wise serial-number release.
 - Police-station accounts, mandal-routed No Objection Certificate (NOC) review requests, and officer approval or rejection.
 
 The application is a demo/prototype, not a fully integrated government identity or criminal-record service. `dummy_aadhaar_records` and `panchayat_dues` are local application tables. Police decisions are made by officers through the station review workflow; there is no external police API or email/SMS notification integration.
@@ -19,11 +19,11 @@ The application is a demo/prototype, not a fully integrated government identity 
 
 - **Web root:** `C:\xampp\htdocs\onlineNomination`
 - **Local URL:** `http://localhost/onlineNomination/`
-- **Runtime observed in the development environment:** PHP 8.0.30, MySQL/MariaDB through PDO MySQL, XAMPP/Apache.
+- **Supported PHP runtime:** PHP 8.0 or 8.1; the development environment uses PHP 8.0.30 with MySQL/MariaDB through PDO MySQL, XAMPP/Apache.
 - **Database configuration:** [config/database.php](./config/database.php)
 - **Default database name:** `online_nomination_demo`
 - The database config reads `DB_HOST`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables. Defaults are `127.0.0.1`, `online_nomination_demo`, `root`, and an empty password.
-- PHP dependencies are declared in `composer.json`; run `composer install` after cloning. The shared layout loads Bootstrap 5.3.3 from jsDelivr and the local CSS/JS assets.
+- PHP dependencies are declared in `composer.json`; run `composer install` after cloning. OpenSpout 3.x is used to retain PHP 8.0 compatibility. The shared layout loads Bootstrap 5.3.3 from jsDelivr and the local CSS/JS assets.
 - Database and SMTP credentials are loaded from the root `.env` file through `vlucas/phpdotenv`. Configure `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and the `SMTP_*` variables before enabling email OTP delivery for registration, password resets, and nominations. OTP email delivery is centralized in `includes/mailer.php`. `.env` is ignored by Git; `.env.example` is the safe template.
 
 For a fresh local database:
@@ -35,6 +35,10 @@ For a fresh local database:
 The root `schema.sql` is the current full schema. For a database created from an older schema, apply the schema migrations in chronological order. The police feature was introduced by [20261118_add_police_station_reviews.sql](./database/migrations/20261118_add_police_station_reviews.sql), then the historical [20261119_add_area_based_police_routing.sql](./database/migrations/20261119_add_area_based_police_routing.sql) added legacy area fields; [20261120_drop_legacy_police_records.sql](./database/migrations/20261120_drop_legacy_police_records.sql) removes an unused legacy table. [20261119_route_police_by_mandal.sql](./database/migrations/20261119_route_police_by_mandal.sql) restores one-station-per-mandal uniqueness for the current routing behavior. The one-time [20261118_replace_tirupati_zptc_mptc.sql](./database/migrations/20261118_replace_tirupati_zptc_mptc.sql) data migration replaces all existing ZPTC/MPTC rows with the Tirupati workbook data and clears existing ZPTC/MPTC nomination `constituency_id` references to avoid assigning old IDs new meanings. [20261119_set_zptc_serial_ids.sql](./database/migrations/20261119_set_zptc_serial_ids.sql) replaces only the ZPTC rows with the serial-number IDs shown in the workbook, and [20261119_set_mptc_serial_ids.sql](./database/migrations/20261119_set_mptc_serial_ids.sql) renumbers MPTC rows to match their workbook serials. [20261119_remove_taluks.sql](./database/migrations/20261119_remove_taluks.sql) removes the legacy taluk table and mandal column from existing databases. [20261119_remove_sample_mandals.sql](./database/migrations/20261119_remove_sample_mandals.sql) removes sample District A nominations and mandals, then assigns Tirupati district ID 1. Later upgrades include [20261130_add_district_wise_party_admins.sql](./database/migrations/20261130_add_district_wise_party_admins.sql) and [20261130_add_password_reset_otps.sql](./database/migrations/20261130_add_password_reset_otps.sql).
 
 The [20261201_add_nomination_drafts.sql](./database/migrations/20261201_add_nomination_drafts.sql) migration makes nomination details optional until the candidate submits; apply it to existing databases to enable partial draft saves. Apply [20261201_add_area_reservations.sql](./database/migrations/20261201_add_area_reservations.sql) to add district/mandal/village-targeted election releases, per-position reservations, and support repeated election names/years in separate areas. The migrations are plain SQL scripts and are not run automatically by the app. A partially applied migration may need inspection before re-running, because ordinary `ALTER TABLE ... ADD COLUMN` statements are not idempotent.
+
+Apply [20261207_scope_mptc_serial_numbers_by_constituency.sql](./database/migrations/20261207_scope_mptc_serial_numbers_by_constituency.sql) to existing databases so MPTC serial-number uniqueness supports separate constituency sequences.
+
+Apply [20261207_add_election_position_scope.sql](./database/migrations/20261207_add_election_position_scope.sql) to existing databases to enable releases scoped to one election position type. Existing elections with a null position type remain open to all position types.
 
 ## 3. Application layout
 

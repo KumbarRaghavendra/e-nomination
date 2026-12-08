@@ -1,0 +1,15 @@
+from manager side private discussion is not working
+cant able to add multiple pending action outside after one action is submitted
+
+
+
+
+
+
+show the delegated tickets to actual manager
+
+the filter for tickets and incidents is only applying one(either for location or sublocation not for both)
+
+in dashboard VIP tile is not working
+
+in incidents the VIP button is not working

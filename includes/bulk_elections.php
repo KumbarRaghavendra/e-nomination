@@ -1,10 +1,8 @@
 <?php
 require_once __DIR__ . '/../vendor/autoload.php';
 
-use OpenSpout\Common\Entity\Row;
-use OpenSpout\Reader\XLSX\Options as XLSXReaderOptions;
-use OpenSpout\Reader\XLSX\Reader as XLSXReader;
-use OpenSpout\Writer\Common\Creator\WriterFactory;
+use OpenSpout\Reader\Common\Creator\ReaderEntityFactory;
+use OpenSpout\Writer\Common\Creator\WriterEntityFactory;
 
 const BULK_ELECTION_MAX_BYTES = 5242880;
 const BULK_ELECTION_MAX_ROWS = 200;
@@ -15,6 +13,7 @@ function bulkElectionHeaders(array $positions): array
     return [
         'election_name',
         'election_year',
+        'position_type',
         'nomination_deadline',
         'target_district',
         'target_mandal',
@@ -36,13 +35,13 @@ function bulkElectionTempDirectory(): string
 
 function bulkElectionSpreadsheetRows(string $path): array
 {
-    $options = new XLSXReaderOptions();
-    $options->SHOULD_PRESERVE_EMPTY_ROWS = true;
-    $options->SHOULD_FORMAT_DATES = true;
-    $reader = new XLSXReader($options);
+    $reader = ReaderEntityFactory::createXLSXReader();
+    $reader->setShouldPreserveEmptyRows(true);
+    $reader->setShouldFormatDates(false);
     $reader->open($path);
     try {
         $sheets = $reader->getSheetIterator();
+        $sheets->rewind();
         if (!$sheets->valid()) {
             throw new RuntimeException('The Excel file has no worksheet.');
         }
@@ -54,7 +53,7 @@ function bulkElectionSpreadsheetRows(string $path): array
             $physicalRow++;
             $values = array_map(static function ($cell): string {
                 $value = $cell->getValue();
-                if ($value instanceof DateTimeInterface) return $value->format('Y-m-d H:i');
+                if ($value instanceof DateTimeInterface) return $value->format('Y-m-d H:i:s');
                 return trim((string) ($value ?? ''));
             }, $row->getCells());
             if (!$values || count(array_filter($values, static fn($v) => $v !== '')) === 0) {
@@ -64,13 +63,57 @@ function bulkElectionSpreadsheetRows(string $path): array
             if ($physicalRow > 1 && ++$nonEmptyRows > BULK_ELECTION_MAX_ROWS) throw new RuntimeException('The file exceeds the 200 election row limit.');
             $rows[] = ['excel_row' => $physicalRow, 'values' => $values];
         }
-        if (count($rows) < 2 || !$rows[0]['values'] || $nonEmptyRows === 0) {
-            throw new RuntimeException('The Excel file must contain a header row and at least one election.');
+        if (!$rows || !$rows[0]['values']) {
+            throw new RuntimeException('The Excel file must contain a header row.');
         }
         return $rows;
     } finally {
         $reader->close();
     }
+}
+
+function bulkElectionNormalizeSpreadsheetRows(array $rows, array $expectedHeaders): array
+{
+    if (!$rows || empty($rows[0]['values'])) {
+        throw new RuntimeException('The Excel file must contain a header row.');
+    }
+
+    $headers = array_map(static fn($value) => strtolower(trim((string) $value)), $rows[0]['values']);
+    while ($headers && end($headers) === '') array_pop($headers);
+    $hasIndexColumn = isset($headers[0]) && $headers[0] === 'index';
+    if ($hasIndexColumn) array_shift($headers);
+
+    $legacyHeaders = $expectedHeaders;
+    array_splice($legacyHeaders, 2, 1);
+    $hasLegacyPositionType = $headers === $legacyHeaders;
+
+    if ($headers !== $expectedHeaders && !$hasLegacyPositionType) {
+        throw new RuntimeException(
+            'Template columns do not match. Expected this header row in order: '
+            . implode(', ', $expectedHeaders)
+            . ' (or the older format without position_type: '
+            . implode(', ', $legacyHeaders)
+            . ')'
+            . '. Download a fresh Excel template and use its exact header row/order.'
+        );
+    }
+
+    if ($hasIndexColumn || $hasLegacyPositionType) {
+        foreach ($rows as $rowIndex => &$row) {
+            if (!$row['values']) continue;
+            if ($hasIndexColumn) array_shift($row['values']);
+            if ($hasLegacyPositionType) {
+                if ($rowIndex === 0) $row['values'] = $expectedHeaders;
+                else {
+                    array_splice($row['values'], 2, 0, ['']);
+                    $row['values'] = array_pad($row['values'], count($expectedHeaders), '');
+                }
+            }
+        }
+        unset($row);
+    }
+
+    return $rows;
 }
 
 function bulkElectionResolveArea(array $record): array
@@ -124,10 +167,11 @@ function validateBulkElectionRecord(array $record, array $positions, array $rese
     [$districtId, $mandalId, $villageName] = bulkElectionResolveArea($record);
 
     $deadlineText = trim((string) ($record['nomination_deadline'] ?? ''));
-    $deadline = DateTimeImmutable::createFromFormat('!Y-m-d H:i', str_replace('T', ' ', $deadlineText));
+    $normalizedDeadline = str_replace('T', ' ', $deadlineText);
+    $deadline = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $normalizedDeadline);
     $dateErrors = DateTimeImmutable::getLastErrors();
-    if (!$deadline || ($dateErrors !== false && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0)) || !in_array($deadline->format('Y-m-d H:i'), [str_replace('T', ' ', $deadlineText), $deadlineText], true)) {
-        throw new RuntimeException('Nomination deadline must use YYYY-MM-DD HH:MM format.');
+    if (!$deadline || ($dateErrors !== false && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0)) || $deadline->format('Y-m-d H:i:s') !== $normalizedDeadline) {
+        throw new RuntimeException('Nomination deadline must use YYYY-MM-DD HH:MM:SS format.');
     }
     $future = db()->prepare('SELECT CAST(:deadline AS DATETIME) > NOW()');
     $future->execute(['deadline' => $deadline->format('Y-m-d H:i:s')]);
@@ -141,6 +185,23 @@ function validateBulkElectionRecord(array $record, array $positions, array $rese
     foreach ($positions as $position) {
         $positionsByCode[(string) $position['code']] = $position;
     }
+    $positionType = trim((string) ($record['position_type'] ?? ''));
+    if (
+        $positionType !== ''
+        && (
+            !isset($positionsByCode[$positionType])
+            || !in_array($positionType, ['ZPTC', 'MPTC', 'GRAM_SARPANCH', 'WARD_MEMBER'], true)
+        )
+    ) {
+        throw new RuntimeException('Unsupported election position type: ' . $positionType . '.');
+    }
+    if (
+        $villageName !== null
+        && $positionType !== ''
+        && !in_array($positionType, ['GRAM_SARPANCH', 'WARD_MEMBER'], true)
+    ) {
+        throw new RuntimeException('Village-targeted elections are only available for Gram Sarpanch and Ward Member positions.');
+    }
     $seenPositionCodes = [];
     if ($positionReservations !== '') {
         foreach (explode(';', $positionReservations) as $entry) {
@@ -152,6 +213,7 @@ function validateBulkElectionRecord(array $record, array $positions, array $rese
             if (!isset($positionsByCode[$code])) throw new RuntimeException('Unknown reservation position code: ' . $code . '.');
             if (isset($seenPositionCodes[$code])) throw new RuntimeException('Position reservation is repeated for ' . $positionsByCode[$code]['name'] . '.');
             $seenPositionCodes[$code] = true;
+            if ($positionType !== '' && $code !== $positionType) throw new RuntimeException('Position reservations must match the released election position type.');
             if (!isset($reservationOptions[$category])) throw new RuntimeException('Invalid reservation category for ' . $positionsByCode[$code]['name'] . '.');
             if (in_array($code, ['MPTC', 'WARD_MEMBER'], true)) continue;
             $position = $positionsByCode[$code];
@@ -164,6 +226,7 @@ function validateBulkElectionRecord(array $record, array $positions, array $rese
     $mptcText = trim((string) ($record['mptc_reservations'] ?? ''));
     if ($mptcText !== '') {
         if (!isset($codes['MPTC'])) throw new RuntimeException('MPTC position is not configured.');
+        if ($positionType !== '' && $positionType !== 'MPTC') throw new RuntimeException('MPTC seat reservations require an MPTC election release.');
         if ($mandalId === null) throw new RuntimeException('Target mandal is required for MPTC seat reservations.');
         foreach (explode(';', $mptcText) as $entry) {
             $parts = array_map('trim', explode('=', $entry, 2));
@@ -180,6 +243,7 @@ function validateBulkElectionRecord(array $record, array $positions, array $rese
     return [
         'election_name' => $name,
         'election_year' => (int) $year,
+        'position_id' => $positionType === '' ? null : $codes[$positionType],
         'target_district_id' => $districtId,
         'target_mandal_id' => $mandalId,
         'target_village_name' => $villageName,
@@ -192,7 +256,7 @@ function validateBulkElectionRecord(array $record, array $positions, array $rese
 
 function bulkRowKey(array $row): string
 {
-    return mb_strtolower(trim($row['election_name'])) . '|' . $row['election_year'] . '|' . ($row['target_district_id'] ?? '') . '|' . ($row['target_mandal_id'] ?? '') . '|' . mb_strtolower((string) ($row['target_village_name'] ?? ''));
+    return mb_strtolower(trim($row['election_name'])) . '|' . $row['election_year'] . '|' . ($row['target_district_id'] ?? '') . '|' . ($row['target_mandal_id'] ?? '') . '|' . mb_strtolower((string) ($row['target_village_name'] ?? '')) . '|' . ($row['position_id'] ?? '');
 }
 
 function bulkElectionErrorsForRecord(array $record, array $positions, array $reservationOptions): array
@@ -200,12 +264,13 @@ function bulkElectionErrorsForRecord(array $record, array $positions, array $res
     try {
         $valid = validateBulkElectionRecord($record, $positions, $reservationOptions);
         $duplicate = db()->prepare(
-            'SELECT id FROM elections WHERE election_name = :name AND election_year = :year
-             AND target_district_id <=> :district AND target_mandal_id <=> :mandal AND target_village_name <=> :village
-             AND (target_district_id IS NOT NULL OR target_mandal_id IS NOT NULL OR target_village_name IS NOT NULL
-                  OR NOT EXISTS (SELECT 1 FROM election_mandals legacy WHERE legacy.election_id = elections.id)) LIMIT 1'
+            'SELECT e.id FROM elections e WHERE e.election_name = :name AND e.election_year = :year
+             AND e.target_district_id <=> :district AND e.target_mandal_id <=> :mandal AND e.target_village_name <=> :village
+             AND (e.position_id IS NULL OR :candidate_position_id IS NULL OR e.position_id = :existing_position_id)
+             AND (e.target_district_id IS NOT NULL OR e.target_mandal_id IS NOT NULL OR e.target_village_name IS NOT NULL
+                  OR NOT EXISTS (SELECT 1 FROM election_mandals legacy WHERE legacy.election_id = e.id)) LIMIT 1'
         );
-        $duplicate->execute(['name'=>$valid['election_name'],'year'=>$valid['election_year'],'district'=>$valid['target_district_id'],'mandal'=>$valid['target_mandal_id'],'village'=>$valid['target_village_name']]);
+        $duplicate->execute(['name'=>$valid['election_name'],'year'=>$valid['election_year'],'district'=>$valid['target_district_id'],'mandal'=>$valid['target_mandal_id'],'village'=>$valid['target_village_name'],'candidate_position_id'=>$valid['position_id'],'existing_position_id'=>$valid['position_id']]);
         if ($duplicate->fetchColumn()) throw new RuntimeException('An election with this name, year, and target area already exists.');
         return [[], $valid];
     } catch (PDOException $e) {
@@ -226,21 +291,23 @@ function insertBulkElectionRecord(array $record, array $positions, ?PDO $connect
     if ($ownsTransaction) $pdo->beginTransaction();
     try {
         $duplicate = $pdo->prepare(
-            'SELECT id FROM elections WHERE election_name = :election_name AND election_year = :election_year
-             AND target_district_id <=> :target_district_id AND target_mandal_id <=> :target_mandal_id
-             AND target_village_name <=> :target_village_name
-             AND (target_district_id IS NOT NULL OR target_mandal_id IS NOT NULL OR target_village_name IS NOT NULL
-                  OR NOT EXISTS (SELECT 1 FROM election_mandals legacy WHERE legacy.election_id = elections.id))
+            'SELECT e.id FROM elections e WHERE e.election_name = :election_name AND e.election_year = :election_year
+             AND e.target_district_id <=> :target_district_id AND e.target_mandal_id <=> :target_mandal_id
+             AND e.target_village_name <=> :target_village_name
+             AND (e.position_id IS NULL OR :candidate_position_id IS NULL OR e.position_id = :existing_position_id)
+             AND (e.target_district_id IS NOT NULL OR e.target_mandal_id IS NOT NULL OR e.target_village_name IS NOT NULL
+                  OR NOT EXISTS (SELECT 1 FROM election_mandals legacy WHERE legacy.election_id = e.id))
              LIMIT 1 FOR UPDATE'
         );
         $duplicate->execute([
             'election_name' => $record['election_name'], 'election_year' => $record['election_year'],
             'target_district_id' => $record['target_district_id'], 'target_mandal_id' => $record['target_mandal_id'],
             'target_village_name' => $record['target_village_name'],
+            'candidate_position_id' => $record['position_id'], 'existing_position_id' => $record['position_id'],
         ]);
         if ($duplicate->fetchColumn()) throw new RuntimeException('An election with this name, year, and target area already exists.');
-        $insert = $pdo->prepare("INSERT INTO elections (election_name,election_year,target_district_id,target_mandal_id,target_village_name,notification_message,nomination_deadline,status) VALUES (:election_name,:election_year,:target_district_id,:target_mandal_id,:target_village_name,:notification_message,:nomination_deadline,'ACTIVE')");
-        $insert->execute(array_intersect_key($record, array_flip(['election_name','election_year','target_district_id','target_mandal_id','target_village_name','notification_message','nomination_deadline'])));
+        $insert = $pdo->prepare("INSERT INTO elections (election_name,election_year,position_id,target_district_id,target_mandal_id,target_village_name,notification_message,nomination_deadline,status) VALUES (:election_name,:election_year,:position_id,:target_district_id,:target_mandal_id,:target_village_name,:notification_message,:nomination_deadline,'ACTIVE')");
+        $insert->execute(array_intersect_key($record, array_flip(['election_name','election_year','position_id','target_district_id','target_mandal_id','target_village_name','notification_message','nomination_deadline'])));
         $electionId = (int) $pdo->lastInsertId();
         if ($record['reservations']) {
             $stmt = $pdo->prepare('INSERT INTO election_reservations (election_id,position_id,reservation_category) VALUES (:election_id,:position_id,:reservation_category)');
@@ -261,11 +328,11 @@ function insertBulkElectionRecord(array $record, array $positions, ?PDO $connect
 
 function writeBulkElectionWorkbook(string $path, array $headers, array $rows): void
 {
-    $writer = WriterFactory::createFromFile($path);
+    $writer = WriterEntityFactory::createWriterFromFile($path);
     $writer->openToFile($path);
     try {
-        $writer->addRow(Row::fromValues($headers));
-        foreach ($rows as $row) $writer->addRow(Row::fromValues($row));
+        $writer->addRow(WriterEntityFactory::createRowFromArray($headers));
+        foreach ($rows as $row) $writer->addRow(WriterEntityFactory::createRowFromArray($row));
     } finally {
         $writer->close();
     }
@@ -273,23 +340,24 @@ function writeBulkElectionWorkbook(string $path, array $headers, array $rows): v
 
 function writeBulkElectionTemplate(string $path, array $headers, array $reservationOptions): void
 {
-    $writer = WriterFactory::createFromFile($path);
+    $writer = WriterEntityFactory::createWriterFromFile($path);
     $writer->openToFile($path);
     try {
         $writer->getCurrentSheet()->setName('Elections');
-        $writer->addRow(Row::fromValues($headers));
+        $writer->addRow(WriterEntityFactory::createRowFromArray($headers));
         $instructions = $writer->addNewSheetAndMakeItCurrent();
         $instructions->setName('Instructions');
-        $writer->addRow(Row::fromValues(['Column', 'How to fill it']));
-        $writer->addRow(Row::fromValues(['election_name', 'Required. Up to 120 characters.']));
-        $writer->addRow(Row::fromValues(['election_year', 'Required. Whole number from 1900 to 2200.']));
-        $writer->addRow(Row::fromValues(['nomination_deadline', 'Required. YYYY-MM-DD HH:MM, and must be in the future.']));
-        $writer->addRow(Row::fromValues(['target_district / target_mandal / target_village', 'Optional. Use exact names from the application. A mandal requires its district; a village requires its district and mandal.']));
-        $writer->addRow(Row::fromValues(['position_reservations', 'Optional. Use POSITION_CODE=CATEGORY pairs separated by semicolons, for example POSITION_CODE=SC; POSITION_CODE=GENERAL_WOMEN.']));
-        $writer->addRow(Row::fromValues(['mptc_reservations', 'Optional. Requires a target mandal. Use Seat name=Category pairs separated by semicolons, for example Seat name=SC; Seat name=OBC.']));
-        $writer->addRow(Row::fromValues(['notification_message', 'Optional. Up to 1000 characters.']));
-        $writer->addRow(Row::fromValues(['Reservation categories', implode(', ', array_keys($reservationOptions))]));
-        $writer->addRow(Row::fromValues(['Important', 'Keep the Elections sheet header names and order unchanged. Leave optional values blank when not used.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['Column', 'How to fill it']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['election_name', 'Required. Up to 120 characters.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['election_year', 'Required. Whole number from 1900 to 2200.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['position_type', 'Optional. Enter ZPTC, MPTC, GRAM_SARPANCH, or WARD_MEMBER to scope this release to one position type. Leave blank for all position types.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['nomination_deadline', 'Required. Text must use YYYY-MM-DD HH:MM:SS; Excel date-formatted cells are normalized to this format. Deadline must be in the future.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['target_district / target_mandal / target_village', 'Optional. Use exact names from the application. A mandal requires its district; a village requires its district and mandal.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['position_reservations', 'Optional. Use POSITION_CODE=CATEGORY pairs separated by semicolons, for example POSITION_CODE=SC; POSITION_CODE=GENERAL_WOMEN.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['mptc_reservations', 'Optional. Requires a target mandal. Use Seat name=Category pairs separated by semicolons, for example Seat name=SC; Seat name=OBC.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['notification_message', 'Optional. Up to 1000 characters.']));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['Reservation categories', implode(', ', array_keys($reservationOptions))]));
+        $writer->addRow(WriterEntityFactory::createRowFromArray(['Important', 'Keep the Elections sheet header names and order unchanged. Leave optional values blank when not used.']));
     } finally {
         $writer->close();
     }

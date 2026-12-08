@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS elections (
   id INT AUTO_INCREMENT PRIMARY KEY,
   election_name VARCHAR(120) NOT NULL,
   election_year INT NOT NULL,
+  position_id INT DEFAULT NULL,
   target_district_id INT DEFAULT NULL,
   target_mandal_id INT DEFAULT NULL,
   target_village_name VARCHAR(120) DEFAULT NULL,
@@ -166,6 +167,11 @@ CREATE TABLE IF NOT EXISTS positions (
   code VARCHAR(30) NOT NULL,
   UNIQUE KEY pos_uq (code)
 ) ENGINE=InnoDB;
+
+ALTER TABLE elections
+  ADD INDEX elections_position_id_idx (position_id),
+  ADD CONSTRAINT elections_position_fk
+    FOREIGN KEY (position_id) REFERENCES positions(id) ON DELETE RESTRICT;
 
 CREATE TABLE IF NOT EXISTS election_area_deadlines (
   election_id INT NOT NULL,
@@ -292,7 +298,7 @@ CREATE TABLE IF NOT EXISTS nominations (
   FOREIGN KEY (party_id) REFERENCES parties(id) ON DELETE SET NULL,
   INDEX idx_nominations_user (user_id),
   INDEX idx_nominations_status (status),
-  UNIQUE KEY nomination_serial_position_uq (election_id, position_id, native_village, serial_number)
+  UNIQUE KEY nomination_serial_position_uq (election_id, position_id, constituency_id, native_village, serial_number)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS party_b_forms (

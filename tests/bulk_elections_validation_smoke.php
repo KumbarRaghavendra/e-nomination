@@ -20,7 +20,8 @@ $options = electionReservationOptions();
 $record = [
     'election_name' => 'Bulk validation smoke ' . bin2hex(random_bytes(5)),
     'election_year' => '2199',
-    'nomination_deadline' => '2099-12-31 23:59',
+    'position_type' => '',
+    'nomination_deadline' => '2099-12-31 23:59:59',
     'target_district' => '',
     'target_mandal' => '',
     'target_village' => '',
@@ -30,6 +31,20 @@ $record = [
 ];
 $valid = validateBulkElectionRecord($record, $positions, $options);
 if ($valid['election_name'] !== $record['election_name']) throw new RuntimeException('Valid election did not normalize as expected.');
+if ($valid['nomination_deadline'] !== '2099-12-31 23:59:59') throw new RuntimeException('Valid election deadline did not preserve seconds.');
+if ($valid['position_id'] !== null) throw new RuntimeException('Blank position type must keep all-position bulk release behavior.');
+$typedRecord = $record;
+$typedRecord['position_type'] = 'MPTC';
+$typed = validateBulkElectionRecord($typedRecord, $positions, $options);
+$mptcPositionId = null;
+foreach ($positions as $position) {
+    if ($position['code'] === 'MPTC') $mptcPositionId = (int) $position['id'];
+}
+if ($mptcPositionId === null || $typed['position_id'] !== $mptcPositionId) throw new RuntimeException('Typed bulk release must resolve its position ID.');
+expectValidationFailure(function () use ($record, $positions, $options) {
+    $bad = $record; $bad['position_type'] = 'UNKNOWN';
+    validateBulkElectionRecord($bad, $positions, $options);
+}, 'Unknown election position types must fail.', 'Unknown election position type');
 
 $ordinaryPosition = null;
 foreach ($positions as $position) {
@@ -53,9 +68,13 @@ expectValidationFailure(function () use ($record, $positions, $options) {
 expectValidationFailure(function () use ($record, $positions, $options) {
     $bad = $record; $bad['nomination_deadline'] = 'not-a-date';
     validateBulkElectionRecord($bad, $positions, $options);
-}, 'Malformed deadlines must fail.', 'YYYY-MM-DD HH:MM');
+}, 'Malformed deadlines must fail.', 'YYYY-MM-DD HH:MM:SS');
 expectValidationFailure(function () use ($record, $positions, $options) {
-    $bad = $record; $bad['nomination_deadline'] = '2000-01-01 00:00';
+    $bad = $record; $bad['nomination_deadline'] = '2099-12-31 23:59';
+    validateBulkElectionRecord($bad, $positions, $options);
+}, 'Deadlines without seconds must fail.', 'YYYY-MM-DD HH:MM:SS');
+expectValidationFailure(function () use ($record, $positions, $options) {
+    $bad = $record; $bad['nomination_deadline'] = '2000-01-01 00:00:00';
     validateBulkElectionRecord($bad, $positions, $options);
 }, 'Past deadlines must fail.', 'future');
 expectValidationFailure(function () use ($record, $positions, $options) {
