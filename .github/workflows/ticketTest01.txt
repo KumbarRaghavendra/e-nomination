@@ -2,14 +2,52 @@ from manager side private discussion is not working
 cant able to add multiple pending action outside after one action is submitted
 
 
+show the delegated tickets to actual manager(to a manager also when there are multiple deligations)
+
+//** MAY BE COMMON **//
+
+in discussions only question is asked by the manager in a one discuss and replies can be given by the submitter (change it to like WhatsApp chats)
 
 
 
-
-show the delegated tickets to actual manager
+//** TICKETS **//
 
 the filter for tickets and incidents is only applying one(either for location or sublocation not for both)
 
 in dashboard VIP tile is not working
 
-in incidents the VIP button is not working
+in manager/My requests/Tickets/time worked can be edited why
+
+(add assigned details like :- assigned to which manager)
+show who cancelled the ticket
+when the submitter wants to close the ticket the ticket is not closing (in submitter only)
+mistake while entering the description
+in SLA due the time is looking in only hours like 142h44m33s change it to days like 2 days
+
+
+//** INCIDENT **//
+why there is an change category like in manager (i think when the submitter submitted the incident incorrectly)
+
+when we use the submitter action required button the resolution SLA is paused at 10 mins and when the submitter action is completed the resolution SLA is not resuming well
+
+
+
+//** PROBLEM **//
+the template downloading is failing
+SLA s are not working
+once the problem is solved and re opened there is no option for changing the root cause after deleting root cause also
+after unhold the time worked is not starting(starting after inprogress is started when reopend is also same)
+
+//** CHANGE **//
+
+the plan can be also past (it is verifying the end date >= start date) in re-scheduling also
+the request of a change is not going to MANAGER
+There is no user interaction tab to accept a change
+time worked is also be started manually
+
+
+//** work order **//
+SLA due is not working
+once closed it is possible to open again
+
+

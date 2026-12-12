@@ -5,7 +5,6 @@
 config/local.php
 
 # Dependencies are restored with Composer
-/vendor/
 
 # Candidate uploads and other runtime data
 /storage/nomination_documents/*
@@ -19,3 +18,4 @@ config/local.php
 .DS_Store
 Thumbs.db
 *.log
+**/database.php
