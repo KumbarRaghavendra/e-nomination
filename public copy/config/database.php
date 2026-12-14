@@ -1,7 +1,7 @@
 <?php
 $host = 'sql209.infinityfree.com';
 $dbName = 'if0_43600768_online_nomination_demo';
-$dbUser = 'if0_43600768';
+$dbUser = 'if0_43679304';
 $dbPass = 'Appolycet3';
 
 // $host = 'localhost';
