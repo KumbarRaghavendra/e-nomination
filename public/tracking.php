@@ -45,7 +45,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'withd
 
             $deadlineQuery = $pdo->prepare(
                 'SELECT COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) AS withdrawal_deadline,
-                        COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) > NOW() AS withdrawal_open
+                        COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline)
+                        > DATE_ADD(UTC_TIMESTAMP(), INTERVAL 330 MINUTE) AS withdrawal_open
                  FROM elections e
                  LEFT JOIN election_area_deadlines area_deadline
                    ON area_deadline.election_id = e.id
@@ -212,7 +213,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $stmt = db()->prepare(
     'SELECT n.*, e.election_name, pos.name AS position_name,
             COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) AS effective_withdrawal_deadline,
-            COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline) > NOW() AS withdrawal_open,
+            COALESCE(area_deadline.withdrawal_deadline, e.withdrawal_deadline)
+                > DATE_ADD(UTC_TIMESTAMP(), INTERVAL 330 MINUTE) AS withdrawal_open,
             COALESCE(NULLIF(assigned_symbol.symbol_name, \'\'), NULLIF(party.symbol_name, \'\')) AS assigned_symbol_name,
             pr.status AS police_review_status, pr.review_notes AS police_review_notes,
             ps.station_name, d.district_name, m.mandal_name,
