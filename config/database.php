@@ -8,7 +8,7 @@ require_once __DIR__ . '/load_env.php';
 
 $host = getenv('DB_HOST') ?: 'sql203.infinityfree.com';
 $dbName = getenv('DB_NAME') ?: 'if0_43679304_online_nomination_demo';
-$dbUser = getenv('DB_USER') ?: 'if0_43600768';
+$dbUser = getenv('DB_USER') ?: 'if0_43679304';
 $dbPass = getenv('DB_PASSWORD') ?: 'thePassword121';    
 
 try {

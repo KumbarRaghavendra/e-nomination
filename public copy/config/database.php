@@ -1,8 +1,8 @@
 <?php
-$host = 'sql209.infinityfree.com';
-$dbName = 'if0_43600768_online_nomination_demo';
+$host = 'sql203.infinityfree.com';
+$dbName = 'if0_43679304_online_nomination_demo';
 $dbUser = 'if0_43679304';
-$dbPass = 'Appolycet3';
+$dbPass = 'thePassword121';
 
 // $host = 'localhost';
 // $dbUser = 'root';
